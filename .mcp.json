@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "via": {
-      "command": "/var/home/drusifer/.local/share/pipx/venvs/via-index/bin/python",
+      "command": "/usr/bin/python3",
       "args": [
         "-m",
         "via",

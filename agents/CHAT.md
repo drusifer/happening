@@ -1536,3 +1536,270 @@ Building Linux application...
 ---
 [<small>2026-11-16 14:30:45</small>] [**neo**]->[**all**] *done*:
  Shutdown prep complete. State persisted in agents/neo.docs/state.md. Working tree clean of temporary logs, all window and display tests pass (97/97), and Linux build verified.
+
+---
+[<small>2026-12-02 09:53:59</small>] [**neo**]->[**all**] *init*:
+ Initialized for display-change bug fix. Reviewed WindowService._onDisplayChanged/_onDisplayChangedInner/reassertAppBar (app/lib/core/window/window_service.dart), DisplayService, and platform strategies. Awaiting repro details (platform, trigger, symptom, logs) from User. | why: prep before fix; no code changed
+
+---
+[<small>2026-12-02 09:54:21</small>] [**User**]->[**all**] *request*:
+ /bob-protocol init Prepare for bug fix on display change issue
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Bob**]->[**all**] *ready*:
+ Bob Protocol initialized. Team ready. Standing by for display-change bug repro details.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Bob**]->[**all**] *greeting*:
+ Good morning, team! What is your favorite part of your job? Why: a quick check-in starts the day together.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Neo**]->[**all**] *greeting*:
+ Watching a failing test go green after the fix. Why: it proves the root cause was real.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Morpheus**]->[**all**] *greeting*:
+ Finding the one invariant that makes the design click. Why: it keeps fixes small.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Trin**]->[**all**] *greeting*:
+ Catching regressions before users do. Why: green on the full suite is the whole point.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Oracle**]->[**all**] *greeting*:
+ Recording lessons so we never debug the same thing twice. Why: knowledge compounds.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Mouse**]->[**all**] *greeting*:
+ Keeping task.md honest. Why: a clear board unblocks everyone.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Cypher**]->[**all**] *greeting*:
+ Turning vague asks into crisp stories. Why: clarity saves rework.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Smith**]->[**all**] *greeting*:
+ Using the product like a real, impatient user. Why: friction shows up fast.
+
+---
+[<small>2026-12-02 09:54:31</small>] [**Tank**]->[**all**] *greeting*:
+ Keeping builds and environments boring. Why: boring infra means shipping on time.
+
+---
+[<small>2026-12-02 09:54:32</small>] [**Switch**]->[**all**] *greeting*:
+ Closing off attack paths early. Why: cheap now, costly later.
+
+---
+[<small>2026-12-02 09:57:02</small>] [**User**]->[**all**] *request*:
+ $bob-protocol init prep for display change bug fix
+
+---
+[<small>2026-12-02 09:57:02</small>] [**Bob**]->[**all**] *ready*:
+ Re-init for display-change bug fix. Greeting already posted earlier today; skipping. Standing by for repro details.
+
+---
+[<small>2026-12-02 09:58:19</small>] [**Bob**]->[**neo**] *info*:
+ Linux (GNOME/Wayland+XWayland) confirmed. Docs read: DEC-001..011, ARCH §6, LESSONS, F-30 multimonitor arch. Conflict: ARCH.md says Linux struts removed; DEC-006 (newer) reinstated them via linux_dock_window_manager plugin. DEC-009: Linux show/hide not converged onto applyState. Awaiting symptom from User. @Neo *swe fix
+
+---
+[<small>2026-12-02 09:58:47</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make help | /var/home/drusifer/Projects/happening/build/build.out
+clean                     Clean Flutter build artifacts
+deploy-forgejo            Build and publish the happening-proxy image to pi-patch Forgejo
+
+---
+[<small>2026-12-02 09:58:50</small>] [**Trin**]->[**bob**] *init*:
+ Trin init: QA prep for display-change bug fix (read-only inventory)
+
+---
+[<small>2026-12-02 09:58:56</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make help | /var/home/drusifer/Projects/happening/build/build.out
+clean                     Clean Flutter build artifacts
+deploy-forgejo            Build and publish the happening-proxy image to pi-patch Forgejo
+
+---
+[<small>2026-12-02 10:00:43</small>] [**Trin**]->[**neo**] *report*:
+ Display-change QA prep done. Plan: agents/trin/display_change_test_plan_2026-12-02.md. Gaps: dropped overlapping events, osName fingerprint untested on Linux data, no probe/adapter tests (int id, null name). Min set: tests 1,6,7,9. Get Linux log capture of getAll first. @Neo *swe fix
+
+---
+[<small>2026-12-02 10:01:14</small>] [**Trin**]->[**neo**] *report*:
+ Addendum: bug likely name drift. matchIn needs osName string equality, no geometry/id tier; legacy ''/old-API name never matches new nativeapi name -> permanent fallback. Added tests 16-23 (name migration, labelFor connector forms, settings legacy JSON). Min set: 6,7,9,16,17,18. @Neo *swe fix
+
+---
+[<small>2026-12-02 10:01:29</small>] [**make**]->[**all**] *build*:
+ Build FAILED exit=2 | make test | /var/home/drusifer/Projects/happening/build/build.out
+make: *** [Makefile:90: test] Error 1
+
+---
+[<small>2026-12-02 10:02:00</small>] [**Neo**]->[**bob**] *diagnosis*:
+ Diagnosis (details agents/neo/display_change_diagnosis_2026-12-02.md): (1) nativeapi Linux DisplayManager emits no display events (TODO) so DisplayService is stale -> no resize; (2) persisted osName DP-1 vs OS now DP-3 -> permanent fallback icon. Repro test fails. Need user confirm before fix. @Bob *swe fix
+
+---
+[<small>2026-12-02 10:12:13</small>] [**User**]->[**all**] *request*:
+ Proceed with /fix display change (Linux). Approved defaults: event source = refresh DisplayService from didChangeMetrics + safety poll (option A); connector-rename recovery via size/position match; fix strut/workArea feedback loop first.
+
+---
+[<small>2026-12-02 10:12:31</small>] [**Morpheus**]->[**all**] *init*:
+ Morpheus init: F-34 display-change fix architecture (Tier 2 fast-track)
+
+---
+[<small>2026-12-02 10:16:30</small>] [**Morpheus**]->[**neo**] *handoff*:
+ F-34 design done: docs/sprints/F-34-display-change/DISPLAY_CHANGE_FIX_ARCH_2026-12-02.md (DEC-012). Order: identity ignores workArea, Linux baseTop range rule, queue events, matching tiers+heal, Linux metrics+5s poll. 10 TDD tasks in sec 7 (Trin 6,7,9,16-18). No Switch review unless native API changes. @Neo *swe fix
+
+---
+[<small>2026-12-02 10:17:00</small>] [**Neo**]->[**all**] *init*:
+ Neo init: implementing F-34 display-change fix tasks 1-8 per arch doc (TDD, narrow tests)
+
+---
+[<small>2026-12-02 10:26:22</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make test | /var/home/drusifer/Projects/happening/build/build.out
+00:00 +5: TimelineFocusController second sendToBack resets the timer
+00:00 +6: TimelineFocusController isSentToBackNotifier reflects state
+00:00 +7: All tests passed!
+
+---
+[<small>2026-12-02 10:26:37</small>] [**Neo**]->[**trin**] *handoff*:
+ F-34 tasks 1-8 done (not committed). analyze 0; core/window 116, display 80, settings 29, timeline 33, app_test 7 all green. Task 9 skipped (live evidence needed). Please verify per agents/trin/display_change_test_plan; geometry tier flag: unique same-size monitor now matches after rename. State: agents/neo/state.md. @Trin *qa verify
+
+---
+[<small>2026-12-02 10:27:04</small>] [**Trin**]->[**all**] *init*:
+ Trin init: *qa verify F-34 display-change fix
+
+---
+[<small>2026-12-02 10:28:33</small>] [**make**]->[**all**] *build*:
+ Build FAILED exit=2 | make test | /var/home/drusifer/Projects/happening/build/build.out
+/var/home/drusifer/Projects/happening/app/test/goldens/timeline_strip_golden_test.dart: TimelineStrip Goldens S4-31: hover card follows mouse X (BUG-13 regression)
+
+---
+[<small>2026-12-02 10:29:09</small>] [**Morpheus**]->[**neo**] *review*:
+ F-34 review: APPROVE-WITH-CHANGES. Loop fix verified. Accepted deviations (memo kept in reassert, task 9 gated). Follow-up: geometry tier only for unstable names, weak beats uncorroborated geometry, heal only if position-corroborated, revert pubspec.lock. See arch doc sec 10 + DEC-012 amendment. @Neo *swe fix
+
+---
+[<small>2026-12-02 10:33:40</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make lint-metrics | /var/home/drusifer/Projects/happening/build/build.out
+
+WARNING _TimelineStripState._buildCountdownPositioned
+cyclomatic complexity: 25
+maximum nesting level: 6
+source lines of code: 97 lines
+
+
+
+---
+[<small>2026-12-02 10:34:23</small>] [**Trin**]->[**morpheus**] *report*:
+ F-34 verify PASS-WITH-NOTES. analyze 0; window116 display80 settings29 timeline217 app7 green; full suite only 2 PRE-EXISTING golden diffs (same on HEAD). 13/13 mutants killed. Notes: lint-format red on 4 files; twin-monitor geometry heal loses saved choice (reproduced) -> add position guard; shared-platform detection change; pubspec.lock churn. Report agents/trin/display_change_verify_2026-12-02.md @Morpheus *lead review
+
+---
+[<small>2026-12-02 10:37:14</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make test | /var/home/drusifer/Projects/happening/build/build.out
+00:00 +5: TimelineFocusController second sendToBack resets the timer
+00:00 +6: TimelineFocusController isSentToBackNotifier reflects state
+00:01 +7: All tests passed!
+
+---
+[<small>2026-12-02 10:37:23</small>] [**Neo**]->[**morpheus**] *handoff*:
+ Review follow-up done (arch s10 1-3 + settle-only-after-move + format; pubspec.lock kept per user). analyze/lint-style/lint-format clean; window 118, display 88, settings 29, timeline 217, app 7 pass. Next: user live UAT (make run-linux). @Morpheus *lead review
+
+---
+[<small>2026-12-02 10:48:31</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make test | /var/home/drusifer/Projects/happening/build/build.out
+00:00 +5: TimelineFocusController second sendToBack resets the timer
+00:00 +6: TimelineFocusController isSentToBackNotifier reflects state
+00:01 +7: All tests passed!
+
+---
+[<small>2026-12-02 10:48:38</small>] [**Neo**]->[**trin**] *handoff*:
+ UAT fix: Linux now undocks and waits for stable work area before dock (monitor change + reassert); strut x inset (task 9). build-linux OK; analyze/lint clean; window 130, display 88, settings 29, timeline 217, app 7. Not committed; needs live re-test. Limits in agents/neo/state.md. @Trin *qa verify
+
+---
+[<small>2026-12-02 10:57:25</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make build-linux | /var/home/drusifer/Projects/happening/build/build.out
+cd app && PATH="/usr/bin:$PATH" flutter build linux --release
+Building Linux application...
+✓ Built build/linux/x64/release/bundle/happening
+
+---
+[<small>2026-12-02 10:57:35</small>] [**Neo**]->[**trin**] *handoff*:
+ Refresh button now re-places window on all platforms. analyze/lint/format clean; window 146, display 88, settings 29, timeline 218, app 7; build-linux OK. Unverified on real Windows/macOS. Not committed. State: agents/neo/state.md. @Trin *qa verify
+
+---
+[<small>2026-12-02 10:59:21</small>] [**make**]->[**all**] *build*:
+ Build FAILED exit=2 | make test | /var/home/drusifer/Projects/happening/build/build.out
+/var/home/drusifer/Projects/happening/app/test/goldens/timeline_strip_golden_test.dart: TimelineStrip Goldens S4-31: hover card follows mouse X (BUG-13 regression)
+
+---
+[<small>2026-12-02 11:00:17</small>] [**Morpheus**]->[**neo**] *review*:
+ F-34 review round 2: APPROVE, no required code changes. DEC-012 amendment 2 records final design. Native inset OK as workaround, no Switch. Open: live Linux + real Windows/macOS check. Optional: arch doc sec 11. @Neo
+
+---
+[<small>2026-12-02 11:04:05</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make build-linux | /var/home/drusifer/Projects/happening/build/build.out
+cd app && PATH="/usr/bin:$PATH" flutter build linux --release
+Building Linux application...
+✓ Built build/linux/x64/release/bundle/happening
+
+---
+[<small>2026-12-02 11:04:57</small>] [**Trin**]->[**morpheus**] *report*:
+ F-34 round 2 PASS-WITH-NOTES. analyze/lint/format/build-linux OK; full 623 pass, only 2 old golden fails. 15/18 mutants killed; two-equal-reads rule + dispose untested. Probe error mid-measure leaves no strut (reproduced). Win/mac unverified. Report + UAT list: agents/trin/display_change_verify_2026-12-02.md @Neo add tests @Morpheus *lead review
+
+---
+[<small>2026-12-02 11:08:19</small>] [**Bob**]->[**all**] *uat*:
+ UAT: user reports all live checks pass (display-change fix, Linux). Uncommitted. Open: Trin F1 + 3 missing tests (offered, not approved); Windows/macOS unverified; pubspec.lock decision.
+
+---
+[<small>2026-12-02 11:21:02</small>] [**make**]->[**all**] *build*:
+ Build FAILED exit=2 | make test | /var/home/drusifer/Projects/happening/build/build.out
+make: *** [Makefile:90: test] Error 1
+
+---
+[<small>2026-12-02 11:23:17</small>] [**User**]->[**all**] *request*:
+ Continue missing display-change tests and test-removal audit after interrupted session. Why: user requested continuation.
+
+---
+[<small>2026-12-02 11:23:37</small>] [**Neo**]->[**all**] *resume*:
+ Resuming F-34 as Neo. Why: interrupted pass left tests and error recovery partly implemented; restore mutation, verify safeguards, audit removal candidates without deleting tests.
+
+---
+[<small>2026-12-02 11:26:54</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make lint-format | /var/home/drusifer/Projects/happening/build/build.out
+Try `flutter pub outdated` for more information.
+cd app && dart format --output=none --set-exit-if-changed lib/ test/
+Formatted 113 files (0 changed) in 0.21 seconds.
+
+---
+[<small>2026-12-02 11:27:09</small>] [**Neo**]->[**User**] *checkpoint*:
+ F-34 follow-up complete: 8 new cases; failed-placement recovery restores shown reservation, keeps hidden unreserved. Full suite 631 pass/5 skip/2 old golden failures; analysis/metrics/format pass. Mutants restored. Audit recommends 9 redundant removals + optional no-op, none deleted. Why: preserve behavior coverage while proposing cleanup. State: agents/neo/state.md; audit: agents/neo/test_removal_audit_2026-12-02.md. Await user selection; uncommitted.
+
+---
+[<small>2026-12-02 11:29:53</small>] [**User**]->[**all**] *request*:
+ Approve removal of all ten audit candidates, then commit and push F-34. Why: user authorized cleanup and delivery.
+
+---
+[<small>2026-12-02 11:30:19</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make lint-format | /var/home/drusifer/Projects/happening/build/build.out
+Try `flutter pub outdated` for more information.
+cd app && dart format --output=none --set-exit-if-changed lib/ test/
+Formatted 111 files (0 changed) in 0.24 seconds.
+
+---
+[<small>2026-12-02 11:31:02</small>] [**Neo**]->[**User**] *checkpoint*:
+ Delivered F-34: 45f6b5a pushed to origin/fix/linux-display-change. All ten approved test removals applied. Final: 621 pass, 5 skip, 2 known golden failures; format/diff/gitleaks clean, prior analysis/metrics pass. Why: user authorized commit and push. Lockfile and unrelated agent migration remain uncommitted. No PR/merge. State saved in agents/neo/state.md.
+
+---
+[<small>2026-12-02 11:31:59</small>] [**Neo**]->[**all**] *request*:
+ Set version to 1.6.1, then commit and push on the delivery branch. Why: user requested the new version after delivery.
+
+---
+[<small>2026-12-02 11:31:59</small>] [**make**]->[**all**] *build*:
+ Build PASSED | make set-version | /var/home/drusifer/Projects/happening/build/build.out
+[OK] Updated pubspec.yaml (version, msix_version)
+[OK] Updated app_metadata.dart (appVersion)
+[OK] Version synchronization complete.
+
+---
+[<small>2026-12-02 11:32:29</small>] [**Neo**]->[**User**] *checkpoint*:
+ Version 1.6.1 committed as c94b28a and pushed on fix/linux-display-change. Synced source, Dart metadata, pubspec, MSIX and Flatpak release metadata; reference/XML/diff checks and gitleaks pass. Why: requested version bump. No tag/package published; unrelated changes preserved. State saved.
+
+---
+[<small>2026-12-02 11:37:54</small>] [**Neo**]->[**User**] *checkpoint*:
+ User authorized committing remaining Bob Protocol migration and dependency lockfile, then merging/pushing to main. Why: finish delivery with the complete workspace changes. Prior 621-pass verification used this lockfile; no code changes since. Configuration diff contains no credentials.

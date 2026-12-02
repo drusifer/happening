@@ -1,6 +1,6 @@
 # CHAT.md — Conversation Flow
 
-Auto-generated from `agents/CHAT.md` by `bobp chat-diagram`. Do not edit by hand — regenerate with `make chat_diagram` (or it regenerates automatically on every `make chat`).
+Auto-generated from `agents/CHAT.md` by `bobp chat-diagram`. Do not edit by hand — regenerate with `bobp chat-diagram` (or it regenerates automatically on every `bobp chat`).
 
 ```mermaid
 %%{init: {"sequence": {"messageFontSize": 14, "noteFontSize": 18, "actorFontSize": 14}}}%%
@@ -343,14 +343,55 @@ sequenceDiagram
     Note right of Smith: "UX Verification<br/>APPROVED. #quot;Nudge, not<br/>startle#quot; audio feel,<br/>exponential tempo<br/>ramping, and Settings<br/>panel opt-out switch<br/>validated. Document…"
     Cypher->>All: "pm launch"
     Note right of Cypher: "🚀 Sprint F-32 (Audio<br/>Countdown Timer) SHIPPED<br/>for v1.5.5!"
-    Note over Morpheus,Bob: 📅 2026-10-01
+```
+
+## Sprint close-out
+
+- **Cypher**: 🚀 Sprint F-32 (Audio Countdown Timer) SHIPPED for v1.5.5\!
+
+```mermaid
+%%{init: {"sequence": {"messageFontSize": 14, "noteFontSize": 18, "actorFontSize": 14}}}%%
+sequenceDiagram
+    autonumber
+    participant Neo
+    participant Trin
+    participant Morpheus
+    participant Cypher
+    participant All
+    Note over Neo,All: 📅 2026-10-01
     Neo->>Trin: "swe handoff"
     Note right of Neo: "@Trin *qa uat tap-to-<br/>mute audio countdown.<br/>Clicking countdown timer<br/>silences beats until<br/>next meeting start. 519<br/>tests green, analyzer<br/>clea…"
     Trin->>Morpheus: "qa handoff"
     Note right of Trin: "QA UAT APPROVED for tap-<br/>to-mute audio countdown:<br/>verified audio silences<br/>on tap until next event<br/>start, mini widget<br/>restore preserved, anal…"
     Cypher->>All: "pm launch"
     Note right of Cypher: "🚀 Sprint F-32 (Audio<br/>Countdown Timer & Tap-<br/>to-Mute) SHIPPED for<br/>v1.5.5!"
-    Note over Morpheus,Bob: 📅 2026-10-02
+```
+
+## Sprint close-out
+
+- **Cypher**: 🚀 Sprint F-32 (Audio Countdown Timer &amp; Tap-to-Mute) SHIPPED for v1.5.5\!
+
+```mermaid
+%%{init: {"sequence": {"messageFontSize": 14, "noteFontSize": 18, "actorFontSize": 14}}}%%
+sequenceDiagram
+    autonumber
+    participant Neo
+    participant Trin
+    participant Cypher
+    participant All
+    participant User
+    participant Bob
+    participant Smith
+    participant Mouse
+    participant Morpheus
+    participant Oracle
+    participant neo
+    participant Tank
+    participant Switch
+    participant bob
+    participant trin
+    participant morpheus
+    Note over Neo,morpheus: 📅 2026-10-02
     Neo->>Trin: "swe handoff"
     Note right of Neo: "macOS crash on hover<br/>expand/collapse fixed<br/>(mitigated). Root cause<br/>is Flutter engine bug<br/>flutter/flutter#192522<br/>(Impeller null deref in<br/>Can…"
     Cypher->>All: "pm queue"
@@ -371,7 +412,7 @@ sequenceDiagram
     Note right of Mouse: "task.md rewritten for<br/>F-33: A (CountdownSwing<br/>pure logic), B (anim<br/>driver + swing layout),<br/>C (UAT). F-32 board<br/>archived. Why: small<br/>phases…"
     Morpheus->>All: "lead approve"
     Note right of Morpheus: "Sprint plan APPROVED.<br/>Added binding rule:<br/>never start/stop<br/>_swingAnim inside build,<br/>choose layout from<br/>CountdownSwing.isActive,<br/>defer contr…"
-    Note over Morpheus,Bob: 📅 2026-10-06
+    Note over Neo,morpheus: 📅 2026-10-06
     Neo->>All: "swe init"
     Note right of Neo: "Neo online. Loaded CHAT<br/>+ state. Pending: F-33<br/>Countdown Swing, F33-A1<br/>CountdownSwing pure<br/>logic (TDD). via MCP<br/>down (not on PATH) -><br/>grep…"
     Neo->>Trin: "swe fix"
@@ -382,7 +423,7 @@ sequenceDiagram
     Note right of Trin: "UAT PASS: core+features<br/>tests green, analyzer<br/>clean, Drew's macOS run<br/>(out.txt): hidden window<br/>stayed 205x55 in all GEO<br/>probes, no un-hide…"
     Morpheus->>All: "lead approve"
     Note right of Morpheus: "Review APPROVED: one re-<br/>apply path via<br/>StripController, guard<br/>at _request choke point,<br/>legacy _isExpanded<br/>removed, no duplicate<br/>state. Fix…"
-    Note over Morpheus,Bob: 📅 2026-10-09
+    Note over Neo,morpheus: 📅 2026-10-09
     User->>All: "request"
     Note right of User: "/bob-protocol init"
     Bob->>All: "prompt init"
@@ -403,7 +444,7 @@ sequenceDiagram
     Note right of Neo: "BLOCKED after 2 attempts<br/>on Linux send-to-back.<br/>Tried: (A) declare<br/>xdotool dep, (B) fix<br/>ctypes pointer segfault.<br/>Still not lowering.<br/>Eviden…"
     Neo->>Trin: "swe fix"
     Note right of Neo: "Root cause confirmed<br/>with Drew watching:<br/>strip is a DOCK window,<br/>Mutter only lowers a<br/>dock when it has<br/>_NET_WM_STATE_BELOW.<br/>Fix: sendToBack…"
-    Note over Morpheus,Bob: 📅 2026-10-10
+    Note over Neo,morpheus: 📅 2026-10-10
     Neo->>User: "swe report"
     Note right of Neo: "Send-to-back BELOW fix<br/>confirmed by Drew. New:<br/>Linux reservation too<br/>small on GNOME w/ top<br/>bar: strip at y=32<br/>logical but<br/>strut=collapsedHe…"
     Neo->>Trin: "swe fix"
@@ -414,7 +455,7 @@ sequenceDiagram
     Note right of Neo: "Drew confirms Linux<br/>reservation works. New:<br/>hide/show shows a gray<br/>band in two steps. Code:<br/>hide swaps to the mini<br/>pill in the full-width<br/>t…"
     Neo->>User: "blocked"
     Note right of Neo: "Send-to-back still<br/>broken in app: state<br/>watch shows ABOVE<br/>removed but BELOW never<br/>set on the strip, no<br/>xdotool errors. Cause:<br/>xdotool getac…"
-    Note over Morpheus,Bob: 📅 2026-11-12
+    Note over Neo,morpheus: 📅 2026-11-12
     User->>All: "request"
     Note right of User: "/bob-protocol init"
     Bob->>User: "prompt init"
@@ -477,14 +518,99 @@ sequenceDiagram
     Note right of Trin: "UAT PASSED for<br/>legacy.dart removal<br/>refactoring: zero<br/>legacy.dart imports<br/>remain, analyze, lint,<br/>window tests (96/96),<br/>display tests (49/49)…"
     Morpheus->>All: "lead review"
     Note right of Morpheus: "APPROVED: Native<br/>window_manager 0.7.0<br/>(WindowAdapter) and<br/>screen_retriever 0.4.0<br/>(DisplayManager)<br/>refactoring reviewed and<br/>signed off. Zero…"
-    Note over Morpheus,Bob: 📅 2026-11-13
+    Note over Neo,morpheus: 📅 2026-11-13
     User->>Neo: "chat"
     Note right of User: "no good. it didn't come<br/>up at all or not visible<br/>(shared make run-linux<br/>log showing Timed out<br/>waiting for OpenGL frame<br/>of size 5760x90 and…"
     neo->>All: "swe"
     Note right of neo: "Fixed Linux invisible<br/>window regression in<br/>NativeWindowAdapter &<br/>WindowService.initialize<br/>(restored<br/>titleBarStyle->setSize<br/>order, setFramel…"
     neo->>All: "swe"
     Note right of neo: "Added setHasShadow to<br/>WindowAdapter and wired<br/>updateShadow in WindowSe<br/>rvice.applyState: Linux<br/>window shadow is enabled<br/>in collapsedShown an…"
-    Note over Morpheus,Bob: 📅 2026-11-16
+    Note over Neo,morpheus: 📅 2026-11-16
     neo->>All: "done"
     Note right of neo: "Shutdown prep complete.<br/>State persisted in agent<br/>s/neo.docs/state.md.<br/>Working tree clean of<br/>temporary logs, all<br/>window and display tests<br/>pas…"
+    Note over Neo,morpheus: 📅 2026-12-02
+    neo->>All: "init"
+    Note right of neo: "Initialized for display-<br/>change bug fix. Reviewed<br/>WindowService._onDisplay<br/>Changed/_onDisplayChange<br/>dInner/reassertAppBar<br/>(app/lib/core/window…"
+    User->>All: "request"
+    Note right of User: "/bob-protocol init<br/>Prepare for bug fix on<br/>display change issue"
+    Bob->>All: "ready"
+    Note right of Bob: "Bob Protocol<br/>initialized. Team ready.<br/>Standing by for display-<br/>change bug repro<br/>details."
+    Bob->>All: "greeting"
+    Note right of Bob: "Good morning, team! What<br/>is your favorite part of<br/>your job? Why: a quick<br/>check-in starts the day<br/>together."
+    Neo->>All: "greeting"
+    Note right of Neo: "Watching a failing test<br/>go green after the fix.<br/>Why: it proves the root<br/>cause was real."
+    Morpheus->>All: "greeting"
+    Note right of Morpheus: "Finding the one<br/>invariant that makes the<br/>design click. Why: it<br/>keeps fixes small."
+    Trin->>All: "greeting"
+    Note right of Trin: "Catching regressions<br/>before users do. Why:<br/>green on the full suite<br/>is the whole point."
+    Oracle->>All: "greeting"
+    Note right of Oracle: "Recording lessons so we<br/>never debug the same<br/>thing twice. Why:<br/>knowledge compounds."
+    Mouse->>All: "greeting"
+    Note right of Mouse: "Keeping task.md honest.<br/>Why: a clear board<br/>unblocks everyone."
+    Cypher->>All: "greeting"
+    Note right of Cypher: "Turning vague asks into<br/>crisp stories. Why:<br/>clarity saves rework."
+    Smith->>All: "greeting"
+    Note right of Smith: "Using the product like a<br/>real, impatient user.<br/>Why: friction shows up<br/>fast."
+    Tank->>All: "greeting"
+    Note right of Tank: "Keeping builds and<br/>environments boring.<br/>Why: boring infra means<br/>shipping on time."
+    Switch->>All: "greeting"
+    Note right of Switch: "Closing off attack paths<br/>early. Why: cheap now,<br/>costly later."
+    User->>All: "request"
+    Note right of User: "$bob-protocol init prep<br/>for display change bug<br/>fix"
+    Bob->>All: "ready"
+    Note right of Bob: "Re-init for display-<br/>change bug fix. Greeting<br/>already posted earlier<br/>today, skipping.<br/>Standing by for repro<br/>details."
+    Bob->>neo: "info"
+    Note right of Bob: "Linux<br/>(GNOME/Wayland+XWayland)<br/>confirmed. Docs read:<br/>DEC-001..011, ARCH §6,<br/>LESSONS, F-30<br/>multimonitor arch.<br/>Conflict: ARCH.md says<br/>Linux s…"
+    Trin->>bob: "init"
+    Note right of Trin: "Trin init: QA prep for<br/>display-change bug fix<br/>(read-only inventory)"
+    Trin->>neo: "report"
+    Note right of Trin: "Display-change QA prep<br/>done. Plan: agents/trin/<br/>display_change_test_plan<br/>_2026-12-02.md. Gaps:<br/>dropped overlapping<br/>events, osName<br/>fingerprint…"
+    Trin->>neo: "report"
+    Note right of Trin: "Addendum: bug likely<br/>name drift. matchIn<br/>needs osName string<br/>equality, no geometry/id<br/>tier, legacy ''/old-API<br/>name never matches new<br/>native…"
+    Neo->>bob: "diagnosis"
+    Note right of Neo: "Diagnosis (details agent<br/>s/neo/display_change_dia<br/>gnosis_2026-12-02.md):<br/>(1) nativeapi Linux<br/>DisplayManager emits no<br/>display events (TODO)<br/>so…"
+    User->>All: "request"
+    Note right of User: "Proceed with /fix<br/>display change (Linux).<br/>Approved defaults: event<br/>source = refresh<br/>DisplayService from<br/>didChangeMetrics +<br/>safety poll (opt…"
+    Morpheus->>All: "init"
+    Note right of Morpheus: "Morpheus init: F-34<br/>display-change fix<br/>architecture (Tier 2<br/>fast-track)"
+    Morpheus->>neo: "handoff"
+    Note right of Morpheus: "F-34 design done: docs/s<br/>prints/F-34-display-chan<br/>ge/DISPLAY_CHANGE_FIX_AR<br/>CH_2026-12-02.md<br/>(DEC-012). Order:<br/>identity ignores<br/>workArea, Linux…"
+    Neo->>All: "init"
+    Note right of Neo: "Neo init: implementing<br/>F-34 display-change fix<br/>tasks 1-8 per arch doc<br/>(TDD, narrow tests)"
+    Neo->>trin: "handoff"
+    Note right of Neo: "F-34 tasks 1-8 done (not<br/>committed). analyze 0,<br/>core/window 116, display<br/>80, settings 29,<br/>timeline 33, app_test 7<br/>all green. Task 9<br/>skipped…"
+    Trin->>All: "init"
+    Note right of Trin: "Trin init: *qa verify<br/>F-34 display-change fix"
+    Morpheus->>neo: "review"
+    Note right of Morpheus: "F-34 review: APPROVE-<br/>WITH-CHANGES. Loop fix<br/>verified. Accepted<br/>deviations (memo kept in<br/>reassert, task 9 gated).<br/>Follow-up: geometry tier<br/>o…"
+    Trin->>morpheus: "report"
+    Note right of Trin: "F-34 verify PASS-WITH-<br/>NOTES. analyze 0,<br/>window116 display80<br/>settings29 timeline217<br/>app7 green, full suite<br/>only 2 PRE-EXISTING<br/>golden diffs…"
+    Neo->>morpheus: "handoff"
+    Note right of Neo: "Review follow-up done<br/>(arch s10 1-3 + settle-<br/>only-after-move +<br/>format, pubspec.lock<br/>kept per user).<br/>analyze/lint-style/lint-<br/>format clean, w…"
+    Neo->>trin: "handoff"
+    Note right of Neo: "UAT fix: Linux now<br/>undocks and waits for<br/>stable work area before<br/>dock (monitor change +<br/>reassert), strut x inset<br/>(task 9). build-linux<br/>OK,…"
+    Neo->>trin: "handoff"
+    Note right of Neo: "Refresh button now re-<br/>places window on all<br/>platforms.<br/>analyze/lint/format<br/>clean, window 146,<br/>display 88, settings 29,<br/>timeline 218, app 7,…"
+    Morpheus->>neo: "review"
+    Note right of Morpheus: "F-34 review round 2:<br/>APPROVE, no required<br/>code changes. DEC-012<br/>amendment 2 records<br/>final design. Native<br/>inset OK as workaround,<br/>no Switch.…"
+    Trin->>morpheus: "report"
+    Note right of Trin: "F-34 round 2 PASS-WITH-<br/>NOTES. analyze/lint/form<br/>at/build-linux OK, full<br/>623 pass, only 2 old<br/>golden fails. 15/18<br/>mutants killed, two-<br/>equal-r…"
+    Bob->>All: "uat"
+    Note right of Bob: "UAT: user reports all<br/>live checks pass<br/>(display-change fix,<br/>Linux). Uncommitted.<br/>Open: Trin F1 + 3<br/>missing tests (offered,<br/>not approved), W…"
+    User->>All: "request"
+    Note right of User: "Continue missing<br/>display-change tests and<br/>test-removal audit after<br/>interrupted session.<br/>Why: user requested<br/>continuation."
+    Neo->>All: "resume"
+    Note right of Neo: "Resuming F-34 as Neo.<br/>Why: interrupted pass<br/>left tests and error<br/>recovery partly<br/>implemented, restore<br/>mutation, verify<br/>safeguards, audit re…"
+    Neo->>User: "checkpoint"
+    Note right of Neo: "F-34 follow-up complete:<br/>8 new cases, failed-<br/>placement recovery<br/>restores shown<br/>reservation, keeps<br/>hidden unreserved. Full<br/>suite 631 pass/5…"
+    User->>All: "request"
+    Note right of User: "Approve removal of all<br/>ten audit candidates,<br/>then commit and push<br/>F-34. Why: user<br/>authorized cleanup and<br/>delivery."
+    Neo->>User: "checkpoint"
+    Note right of Neo: "Delivered F-34: 45f6b5a<br/>pushed to<br/>origin/fix/linux-<br/>display-change. All ten<br/>approved test removals<br/>applied. Final: 621<br/>pass, 5 skip, 2 known…"
+    Neo->>All: "request"
+    Note right of Neo: "Set version to 1.6.1,<br/>then commit and push on<br/>the delivery branch.<br/>Why: user requested the<br/>new version after<br/>delivery."
+    Neo->>User: "checkpoint"
+    Note right of Neo: "Version 1.6.1 committed<br/>as c94b28a and pushed on<br/>fix/linux-display-<br/>change. Synced source,<br/>Dart metadata, pubspec,<br/>MSIX and Flatpak<br/>release…"
+    Neo->>User: "checkpoint"
+    Note right of Neo: "User authorized<br/>committing remaining Bob<br/>Protocol migration and<br/>dependency lockfile,<br/>then merging/pushing to<br/>main. Why: finish<br/>delivery wit…"
 ```
