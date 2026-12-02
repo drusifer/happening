@@ -93,6 +93,24 @@ class StripController extends ChangeNotifier {
   /// Restore from hidden to the full-width collapsed strip.
   Future<void> show() => _request(StripState.collapsedShown, unhide: true);
 
+  Future<void>? _refreshing;
+
+  /// The refresh button: collapse (unless hidden), then re-read the displays
+  /// and re-place the window ([WindowService.reassertAppBar]). The collapse is
+  /// forced through the gate so it also waits out an in-flight transition.
+  /// Calls made while one is running share it (double click).
+  Future<void> refreshPlacement() => _refreshing ??=
+      _refreshPlacement().whenComplete(() => _refreshing = null);
+
+  Future<void> _refreshPlacement() async {
+    _cancelHoverCollapse();
+    if (_requested != StripState.hidden) {
+      _requested = StripState.collapsedShown;
+      await _gate.send(StripState.collapsedShown, force: true);
+    }
+    await _windowService.reassertAppBar();
+  }
+
   /// Re-apply the current state's geometry without changing it. Used for
   /// display/font-size changes where the logical state is unchanged but the
   /// computed geometry (width, origin, height) differs.

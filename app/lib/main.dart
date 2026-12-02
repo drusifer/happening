@@ -8,6 +8,7 @@
 //
 // ---------------------------------------------------------------------------
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -50,6 +51,13 @@ void main() async {
       _log.warning(
           'DisplayService: weak fingerprint match — persisted=${choice.osName} '
           'matched ${display.id} (${display.osName}). User can re-pick in Settings.');
+    },
+    // Connector names drift on Linux (DP-1 -> DP-3); when the choice was
+    // recovered by geometry, persist the fresh fingerprint (F-34, DEC-012).
+    onChoiceHealed: (healed) {
+      _log.info('DisplayService: healed persisted display choice -> $healed');
+      unawaited(settingsSvc
+          .update(settingsSvc.current.copyWith(chosenDisplay: healed)));
     },
   );
   await displayService.initialize();

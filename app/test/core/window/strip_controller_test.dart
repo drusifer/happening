@@ -47,6 +47,16 @@ class _FakeWindowService extends WindowService {
 
   @override
   Future<void> showStrip() => _record(StripState.collapsedShown);
+
+  /// States applied before each re-placement.
+  final List<List<StripState>> reasserts = [];
+  Completer<void>? reassertBlock;
+
+  @override
+  Future<void> reassertAppBar() async {
+    reasserts.add(List.of(applied));
+    await reassertBlock?.future;
+  }
 }
 
 void main() {
@@ -74,6 +84,66 @@ void main() {
   });
 
   tearDown(() => controller.dispose());
+
+  group('refreshPlacement (refresh button)', () {
+    test('collapses through the gate BEFORE re-placing', () async {
+      await controller.expand();
+      windowService.applied.clear();
+
+      await controller.refreshPlacement();
+
+      expect(windowService.reasserts, [
+        [StripState.collapsedShown]
+      ]);
+      expect(controller.state, StripState.collapsedShown);
+    });
+
+    test('waits for an in-flight collapse before re-placing', () async {
+      await controller.expand();
+      windowService.applied.clear();
+      final release = Completer<void>();
+      windowService.blockOn = release;
+
+      final collapsing = controller.collapse();
+      await Future<void>.delayed(Duration.zero);
+      final refresh = controller.refreshPlacement();
+      await Future<void>.delayed(Duration.zero);
+      expect(windowService.reasserts, isEmpty);
+
+      windowService.blockOn = null;
+      release.complete();
+      await Future.wait([collapsing, refresh]);
+      expect(windowService.reasserts, hasLength(1));
+    });
+
+    test('a double click shares one re-placement', () async {
+      final release = Completer<void>();
+      windowService.reassertBlock = release;
+
+      final first = controller.refreshPlacement();
+      await Future<void>.delayed(Duration.zero);
+      final second = controller.refreshPlacement();
+      release.complete();
+      await Future.wait([first, second]);
+
+      expect(windowService.reasserts, hasLength(1));
+
+      await controller.refreshPlacement();
+      expect(windowService.reasserts, hasLength(2),
+          reason: 'a later click runs again');
+    });
+
+    test('while hidden, stays hidden and still re-places', () async {
+      await controller.hide();
+      windowService.applied.clear();
+
+      await controller.refreshPlacement();
+
+      expect(controller.state, StripState.hidden);
+      expect(windowService.applied, isNot(contains(StripState.collapsedShown)));
+      expect(windowService.reasserts, hasLength(1));
+    });
+  });
 
   test('starts in collapsedShown', () {
     expect(controller.state, StripState.collapsedShown);
@@ -142,36 +212,6 @@ void main() {
 
     expect(windowService.applied, [StripState.expandedShown]);
     expect(controller.state, StripState.expandedShown);
-  });
-
-  test('collapse/expand/collapseFromHover are ignored while hidden', () async {
-    await controller.hide();
-    windowService.applied.clear();
-
-    await controller.collapse();
-    await controller.expand();
-    await controller.collapseFromHover();
-
-    expect(windowService.applied, isEmpty);
-    expect(controller.state, StripState.hidden);
-
-    await controller.show();
-    expect(controller.state, StripState.collapsedShown);
-  });
-
-  test('collapse/expand/collapseFromHover are ignored while hidden', () async {
-    await controller.hide();
-    windowService.applied.clear();
-
-    await controller.collapse();
-    await controller.expand();
-    await controller.collapseFromHover();
-
-    expect(windowService.applied, isEmpty);
-    expect(controller.state, StripState.hidden);
-
-    await controller.show();
-    expect(controller.state, StripState.collapsedShown);
   });
 
   test('collapse/expand/collapseFromHover are ignored while hidden', () async {

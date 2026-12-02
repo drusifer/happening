@@ -31,8 +31,15 @@ class WindowService with WidgetsBindingObserver {
     required WindowAdapter windowManager,
     required DisplayService displayService,
     WindowInteractionStrategy? interactionStrategy,
+    Duration? displayPollInterval,
   })  : _wm = windowManager,
         _displayService = displayService,
+        // Off under `flutter test` unless a test opts in, like
+        // probeGeometryLater, so no stray timers outlive a test.
+        _displayPollInterval = displayPollInterval ??
+            (Platform.environment.containsKey('FLUTTER_TEST')
+                ? null
+                : const Duration(seconds: 5)),
         _interactionStrategy = interactionStrategy ??
             WindowInteractionStrategy.create(wm: windowManager),
         _strategy = WindowResizeStrategy.create(wm: windowManager);
@@ -41,6 +48,15 @@ class WindowService with WidgetsBindingObserver {
   final DisplayService _displayService;
   final WindowInteractionStrategy _interactionStrategy;
   final WindowResizeStrategy _strategy;
+  final Duration? _displayPollInterval;
+  Timer? _displayPollTimer;
+
+  /// Whether this platform must drive [DisplayService] refreshes itself because
+  /// its display events never fire (Linux: nativeapi has none). When true,
+  /// `didChangeMetrics` and a safety poll call `requestRefresh`. Base: false, so
+  /// Windows/macOS see no new timer or refresh.
+  @protected
+  bool get refreshDisplaysOnMetrics => false;
 
   /// The platform resize strategy. Exposed to platform subclasses so they can
   /// route their own resizes (e.g. the Windows AppBar reservation) through the
@@ -51,7 +67,15 @@ class WindowService with WidgetsBindingObserver {
   double _fontSizePx = kDefaultFontSizePx;
   WindowMode _windowMode = WindowMode.reserved;
 
-  bool _displayChangeInProgress = false;
+  /// Non-null while the placement lane (display changes + reassert) is running.
+  Completer<void>? _lane;
+  bool _reassertRequested = false;
+  bool _displayChangePending = false;
+  bool _needsPlacement = false;
+  bool _disposed = false;
+
+  @protected
+  bool get isDisposed => _disposed;
 
   double _dpr = 1.0;
   double _screenWidth = 0;
@@ -90,21 +114,41 @@ class WindowService with WidgetsBindingObserver {
 
   Future<void> focus() => _wm.focus();
 
-  /// Force-refreshes window position, size, and platform reservation by
-  /// re-reading display state from [DisplayService] — bypasses the no-change
-  /// guard in [_onDisplayChangedInner].
-  Future<void> reassertAppBar() async {
-    _log.fine('WindowService.reassertAppBar: force-refreshing display state');
-    final newDpr = _wm.getDevicePixelRatio();
+  /// Re-places the window from scratch (the refresh button): releases the
+  /// platform reservation, re-reads the connected displays, moves, and
+  /// re-applies the current state (reserve before size, DEC-009). Bypasses the
+  /// no-change guard. Runs in the same lane as display changes, so the two
+  /// never overlap; completes when the lane is drained.
+  Future<void> reassertAppBar() {
+    _reassertRequested = true;
+    return _runPlacementLane();
+  }
+
+  Future<void> _reassertInner() async {
+    _log.fine('WindowService.reassertAppBar: re-placing the window');
+    await releaseReservation();
+    await _displayService.refreshNow();
+
     final nextActive = _displayService.activeDisplay;
-    if (nextActive == null) return;
+    if (nextActive == null) {
+      await reapplyCurrentState(); // restore the released reservation
+      return;
+    }
 
-    _dpr = newDpr;
-    _screenWidth = toLogicalWidth(nextActive.size.width, newDpr);
-    _activeDisplay = nextActive;
+    _needsPlacement = true;
+    final target = await preparePlacement(nextActive);
+    if (target == null) {
+      _displayChangePending = true;
+      return;
+    }
+    _needsPlacement = false;
 
-    await _strategy.moveToDisplay(nextActive);
-    await reRegisterReservation();
+    _dpr = _wm.getDevicePixelRatio();
+    _screenWidth = toLogicalWidth(target.size.width, _dpr);
+    _activeDisplay = target;
+
+    await _strategy.moveToDisplay(target, origin: displayOriginFor(target));
+    await onDisplayChangedExtra(moved: true);
     await reapplyCurrentState();
   }
 
@@ -163,9 +207,17 @@ class WindowService with WidgetsBindingObserver {
     _log.fine('WindowService.initialize: registering WidgetsBindingObserver');
     WidgetsBinding.instance.addObserver(this);
     _displayService.addListener(_onDisplayServiceChanged);
+    final poll = _displayPollInterval;
+    if (refreshDisplaysOnMetrics && poll != null) {
+      _displayPollTimer =
+          Timer.periodic(poll, (_) => _displayService.requestRefresh());
+    }
   }
 
   void dispose() {
+    _disposed = true;
+    _displayPollTimer?.cancel();
+    _displayPollTimer = null;
     _displayService.removeListener(_onDisplayServiceChanged);
     WidgetsBinding.instance.removeObserver(this);
     _strategy.dispose();
@@ -178,6 +230,11 @@ class WindowService with WidgetsBindingObserver {
 
   @override
   void didChangeMetrics() {
+    // Linux emits no display events, so a metrics change is the only hint that
+    // the monitor set or its scale changed: re-read the displays. The result
+    // reaches us through the DisplayService listener; the direct call below
+    // still covers DPR-only changes.
+    if (refreshDisplaysOnMetrics) _displayService.requestRefresh();
     unawaited(_onDisplayChanged());
   }
 
@@ -273,6 +330,23 @@ class WindowService with WidgetsBindingObserver {
 
   // ── Virtual hooks ─────────────────────────────────────────────────────────
 
+  /// Called before the window is placed on a new or reconfigured display (and
+  /// on reassert). Returns the display to place on, possibly with a re-measured
+  /// work area, or null when a newer change superseded [target] while
+  /// preparing. Base: [target] unchanged.
+  @protected
+  Future<DisplayInfo?> preparePlacement(DisplayInfo target) async => target;
+
+  /// An immediate, uncached read of the active display.
+  @protected
+  Future<DisplayInfo?> refreshActiveDisplay() => _displayService.refreshNow();
+
+  /// Where the strip belongs on [d] after a display change or reassert.
+  /// Base: the work-area origin. Linux overrides it to use its remembered
+  /// clean top, since the OS work area there contains our own strut.
+  @protected
+  Offset displayOriginFor(DisplayInfo d) => d.workAreaOrigin;
+
   /// Called inside the readyToShow callback before [performShow].
   /// Subclasses override for pre-show platform setup (e.g. Windows AppBar).
   @protected
@@ -347,15 +421,19 @@ class WindowService with WidgetsBindingObserver {
 
   /// Called when the display geometry changes, after common state is updated.
   /// Subclasses override to re-assert platform reservations.
+  ///
+  /// [moved] is true when the window was just moved to a different display
+  /// (false for a DPR/width-only change on the same display).
   @protected
-  Future<void> onDisplayChangedExtra() async {
+  Future<void> onDisplayChangedExtra({required bool moved}) async {
     return;
   }
 
-  /// Called by [reassertAppBar] to fully cycle the platform reservation
-  /// (remove then re-add). Subclasses override; base is a no-op.
+  /// Called first by [reassertAppBar] to drop the platform reservation; the
+  /// following `applyState` re-adds it only if the strip is shown. Base no-op
+  /// (macOS reserves nothing; Linux releases in [preparePlacement]).
   @protected
-  Future<void> reRegisterReservation() async {
+  Future<void> releaseReservation() async {
     return;
   }
 
@@ -375,17 +453,56 @@ class WindowService with WidgetsBindingObserver {
 
   // ── Internal ──────────────────────────────────────────────────────────────
 
-  Future<void> _onDisplayChanged() async {
-    if (_displayChangeInProgress) {
-      _log.fine(
-          'WindowService._onDisplayChanged: already in progress, skipping');
-      return;
-    }
-    _displayChangeInProgress = true;
+  /// Queued, last-wins: an event arriving while a pass is in flight is not
+  /// dropped; it re-runs the pass afterwards. Each pass re-reads
+  /// [DisplayService] and the DPR, so the final state reflects the latest event.
+  Future<void> _onDisplayChanged() {
+    _displayChangePending = true;
+    return _runPlacementLane();
+  }
+
+  Future<void> _runPlacementLane() {
+    final running = _lane;
+    if (running != null) return running.future;
+    final lane = _lane = Completer<void>();
+    unawaited(_drainPlacementLane(lane));
+    return lane.future;
+  }
+
+  Future<void> _drainPlacementLane(Completer<void> lane) async {
     try {
-      await _onDisplayChangedInner();
+      while ((_reassertRequested || _displayChangePending) && !_disposed) {
+        try {
+          if (_reassertRequested) {
+            _reassertRequested = false;
+            await _reassertInner();
+          } else {
+            _displayChangePending = false;
+            await _onDisplayChangedInner();
+          }
+        } catch (e, st) {
+          _log.severe('window placement failed', e, st);
+          await _restoreAfterFailedPlacement();
+        }
+      }
     } finally {
-      _displayChangeInProgress = false;
+      _lane = null;
+      lane.complete();
+    }
+  }
+
+  /// A placement releases the reservation (Linux strut, Windows AppBar) before
+  /// re-reading the displays. If anything after that throws, re-apply the
+  /// current state so a shown strip is not left unreserved (`applyState` keeps
+  /// a hidden one unreserved). Once only: no retry; a later display event or
+  /// refresh places again.
+  Future<void> _restoreAfterFailedPlacement() async {
+    _needsPlacement = false;
+    if (_disposed) return;
+    try {
+      await reapplyCurrentState();
+    } catch (e, st) {
+      _log.severe('re-apply after a failed placement also failed', e, st);
     }
   }
 
@@ -393,7 +510,12 @@ class WindowService with WidgetsBindingObserver {
     final newDpr = _wm.getDevicePixelRatio();
     final nextActive = _displayService.activeDisplay;
     final newWidth = toLogicalWidth(nextActive?.size.width ?? 0, newDpr);
-    final activeChanged = _activeDisplay != nextActive;
+    // Identity, not equality: our own strut shifts the OS work area, which must
+    // not read as a display change (it made the strip creep down the screen).
+    // _needsPlacement: a placement was started (strut possibly released) but
+    // superseded, so it must be redone even if we are back where we were.
+    final activeChanged = _needsPlacement ||
+        !(_activeDisplay?.isSameMonitorAs(nextActive) ?? nextActive == null);
     final previousActiveId = _activeDisplay?.id;
     final nextActiveId = nextActive?.id;
 
@@ -414,17 +536,33 @@ class WindowService with WidgetsBindingObserver {
 
     _log.fine(
         'WindowService._onDisplayChangedInner: display CHANGED — applying resize');
-    _dpr = newDpr;
-    _screenWidth = newWidth;
-    _activeDisplay = nextActive;
 
+    var moved = false;
     if (activeChanged && nextActive != null) {
+      _needsPlacement = true;
+      final target = await preparePlacement(nextActive);
+      if (target == null) {
+        // A newer change arrived while preparing: it wins.
+        _displayChangePending = true;
+        return;
+      }
+      _needsPlacement = false;
+      _dpr = _wm.getDevicePixelRatio();
+      _screenWidth = toLogicalWidth(target.size.width, _dpr);
+      _activeDisplay = target;
+
+      moved = true;
+      final origin = displayOriginFor(target);
       _log.fine(
-          'WindowService._onDisplayChangedInner: moveToDisplay ${nextActive.id} @ ${nextActive.workAreaOrigin}');
-      await _strategy.moveToDisplay(nextActive);
+          'WindowService._onDisplayChangedInner: moveToDisplay ${target.id} @ $origin');
+      await _strategy.moveToDisplay(target, origin: origin);
+    } else {
+      _dpr = newDpr;
+      _screenWidth = newWidth;
+      _activeDisplay = nextActive;
     }
 
-    await onDisplayChangedExtra();
+    await onDisplayChangedExtra(moved: moved);
 
     _log.fine('WindowService._onDisplayChangedInner: triggering resize');
     await reapplyCurrentState();

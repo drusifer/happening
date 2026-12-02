@@ -169,17 +169,13 @@ unsupported for the strip behavior until "What's Happening?" either adopts a com
 protocol such as layer-shell or implements a separate conservative Wayland mode.
 
 ### Display/DPI Metric Refresh
-`WindowService` implements `WidgetsBindingObserver.didChangeMetrics()` to keep the strip's sizing contract synchronized with live display state. When Flutter reports a metrics change, the service refreshes:
-- `_dpr` from `window_manager.getDevicePixelRatio()`
-- `_screenWidth` from `screen_retriever.getPrimaryDisplay().size.width`
-
-If either value changes, `WindowService` re-applies the *current* `StripState` through `applyState` — the logical state is unchanged, only the computed geometry (width, origin, band height) is recomputed.
+`WindowService` observes `WidgetsBindingObserver.didChangeMetrics()` and `DisplayService` (the active display: the user's choice, else primary) to keep the strip's geometry in step with the live displays. A change of DPR, width, or monitor identity (`DisplayInfo.isSameMonitorAs`, which ignores the work area) re-applies the *current* `StripState` through `applyState` — the logical state is unchanged, only the computed geometry (width, origin, band height) is recomputed. Display changes and refresh re-placement share one queued lane. On Linux, which emits no display events, the service also re-reads displays on metrics changes and every 5 s, and measures the clean work-area top with the strut released before docking (DEC-012).
 
 Because `applyState` reserves before positioning, that one call also refreshes the Windows AppBar band (`ABM_QUERYPOS`/`ABM_SETPOS` with updated physical-pixel values — the rect is expressed in physical pixels and DPI/resolution changes stale it) and repositions the Flutter window at the trusted `rcTop / dpr`. This covers DPI scaling, resolution, and primary-display size changes without Win32 message subclassing.
 
 ### Always-Visible Controls
 Four icon buttons are always painted on the strip (visible once authenticated):
-- **Refresh** — re-fetches calendar events and reasserts the Windows AppBar reservation
+- **Refresh** — re-fetches calendar events, resets the strip to fresh-collapsed, and re-places the window on all platforms (`StripController.refreshPlacement` → `WindowService.reassertAppBar`): release the reservation, re-read the connected displays, move, and re-apply (reserve before size). Windows does `ABM_REMOVE`, then register → reserve → size → present; Linux releases the strut and re-measures the work area (about 1–3 s) before docking; macOS only moves and resizes. A hidden strip stays hidden and reserves nothing. A double click runs one re-placement.
 - **Send to Back** (`flip_to_back` icon) — lowers the strip behind all other windows for 10 seconds, then auto-restores always-on-top. Re-pressing resets the timer. Implemented via `setAlwaysOnTop(false)` + `blur()` on press; `setAlwaysOnTop(true)` on restore. `wm.lower()` is not available in `window_manager`. On Linux `LinuxWindowInteractionStrategy` additionally sets the X11 `BELOW` state with `xdotool` (runtime dependency — see DEC-011), because the strip is a dock-type window; elsewhere the window drops behind newly-focused windows naturally after losing always-on-top.
 - **Settings** — opens the settings panel
 - **Quit** (power icon, right side) — `exit(0)`
@@ -214,7 +210,7 @@ Google OAuth on desktop uses the **PKCE (Proof Key for Code Exchange)** flow to 
 | AOQ-8 | Linux display server? | **No shell reservation** | Linux uses the standard Flutter GTK runner plus Dart window APIs. X11 struts and Wayland layer-shell reservation were removed. Transparent/click-through was also removed — Send-to-Back achieves the same user goal (temporarily move the strip out of the way) with zero platform-specific code. |
 | AOQ-11 | Interaction model for moving strip out of the way? | **Send-to-Back** | Click-through required native C++/Dart platform code that was unreliable or unavailable. Send-to-Back (`setAlwaysOnTop(false)` + `blur()`) achieves the same user goal cross-platform. Linux adds an `xdotool` `BELOW`-state step (DEC-011). Auto-restores after 10s. |
 | AOQ-9 | Background transparency? | **Solid color always** | Transparent windows render black without a compositor. Solid background eliminates the dependency. |
-| AOQ-10 | Display/DPI changes after launch? | **Refresh live metrics in `WindowService.didChangeMetrics()`** | DPR and primary-display width can change after launch; the window and Windows AppBar reservation must be recalculated from current display state. |
+| AOQ-10 | Display/DPI changes after launch? | **Refresh live metrics (`didChangeMetrics` + `DisplayService`; DEC-004, DEC-012)** | DPR, active-display width and the monitor set can change after launch; the window and the platform reservation must be recalculated from current display state. |
 | AOQ-12 | OAuth redirect capture on macOS? | **`ASWebAuthenticationSession` (macOS-only), loopback stays on Windows/Linux** | Apple App Review requires this API over a plain browser launch, and the Mac App Store sandbox lacks the `network.server` entitlement a loopback server needs. `flutter_web_auth_2`'s Windows/Linux backend is an embedded webview, which Google's OAuth policy blocks — adopting it everywhere would fix nothing and risk breaking a compliant, working flow. |
 
 ---

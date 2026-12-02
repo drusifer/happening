@@ -61,8 +61,15 @@ static void set_strut(Display* display, Window xid, GdkWindow* gdk_window,
   gdk_monitor_get_geometry(monitor, &geom);
   int scale = gdk_monitor_get_scale_factor(monitor);
 
+  // Strut x-ranges are inclusive physical pixels, so the monitor's exact range
+  // is [geom.x * scale, (geom.x + geom.width) * scale - 1]. Even with that
+  // exact range, mutter under XWayland scaling was observed to push the
+  // right-hand neighbour's work area in by one logical px (DP-1 reported
+  // x=1921 next to a docked 1920-wide eDP-1; likely its physical-to-logical
+  // rounding). Inset the end by one logical px so we never touch the
+  // neighbour; the cost is one unreserved column at our own right edge.
   int x_start = geom.x * scale;
-  int x_end = (geom.x + geom.width) * scale - 1;
+  int x_end = (geom.x + geom.width) * scale - 1 - scale;
 
   // _NET_WM_STRUT_PARTIAL: left, right, top, bottom,
   //   left_start, left_end, right_start, right_end,

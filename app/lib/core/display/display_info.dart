@@ -24,10 +24,12 @@ const Set<String> _genericDisplayNames = {
   'Default Monitor',
   'Display',
   'Built-in Display',
+  // nativeapi returns the literal "Unknown" when GDK has no monitor model.
+  'Unknown',
 };
 
 final RegExp _connectorNameRegex = RegExp(
-  r'^(eDP|DP|HDMI|VGA|DVI|LVDS|Virtual|Composite|S-Video|TV|DVI-[I|D|A])[0-9-]*$',
+  r'^(eDP|DP|HDMI|VGA|DVI|LVDS|Virtual|Composite|S-Video|TV|DVI-[I|D|A]|XWAYLAND|Meta)(-[A-Z])?[0-9-]*$',
   caseSensitive: false,
 );
 
@@ -39,8 +41,9 @@ final RegExp _gdiDeviceNameRegex = RegExp(
 );
 
 /// Whether the OS-reported name is a meaningful, human-readable monitor name
-/// rather than an empty/generic/connector/device-path placeholder.
-bool _isUsableOsName(String trimmed) =>
+/// rather than an empty/generic/connector/device-path placeholder. Unusable
+/// names are also unstable (connectors get renamed across replugs).
+bool isUsableOsName(String trimmed) =>
     trimmed.isNotEmpty &&
     !_genericDisplayNames.contains(trimmed) &&
     !_connectorNameRegex.hasMatch(trimmed) &&
@@ -56,15 +59,48 @@ class DisplayInfo {
     required this.workAreaSize,
     required this.scaleFactor,
     required this.isPrimary,
+    this.position,
   });
 
   final DisplayId id;
   final String? osName;
   final Size size;
+
+  /// Clean top-left of the monitor in the virtual screen (never shrunk by
+  /// panels/struts). Null when the source cannot report it.
+  final Offset? position;
   final Offset workAreaOrigin;
   final Size workAreaSize;
   final double scaleFactor;
   final bool isPrimary;
+
+  /// A copy whose work area starts at [origin] (same size).
+  DisplayInfo withWorkAreaOrigin(Offset origin) => DisplayInfo(
+        id: id,
+        osName: osName,
+        size: size,
+        position: position,
+        workAreaOrigin: origin,
+        workAreaSize: workAreaSize,
+        scaleFactor: scaleFactor,
+        isPrimary: isPrimary,
+      );
+
+  /// Stable monitor origin: [position] when known, else [workAreaOrigin].
+  /// Unlike [workAreaOrigin] this does not contain our own strut.
+  Offset get monitorOrigin => position ?? workAreaOrigin;
+
+  /// Whether [other] is the same monitor in the same configuration, ignoring
+  /// the work area. Our own strut/AppBar shifts the work area, so it must not
+  /// count as a display change (that was a feedback loop on Linux).
+  bool isSameMonitorAs(DisplayInfo? other) =>
+      other != null &&
+      other.id == id &&
+      other.osName == osName &&
+      other.size == size &&
+      other.scaleFactor == scaleFactor &&
+      other.isPrimary == isPrimary &&
+      other.monitorOrigin == monitorOrigin;
 
   /// Returns a stable, user-facing label for this display, choosing between
   /// the OS-reported name and a numeric fallback.
@@ -80,7 +116,7 @@ class DisplayInfo {
     final primarySuffix = isPrimary ? ' — primary' : '';
 
     final trimmed = osName?.trim() ?? '';
-    final hasUsableOsName = _isUsableOsName(trimmed);
+    final hasUsableOsName = isUsableOsName(trimmed);
 
     if (hasUsableOsName) {
       final duplicates =
@@ -91,14 +127,14 @@ class DisplayInfo {
     }
 
     final sorted = [...all]..sort((a, b) {
-        final dx = a.workAreaOrigin.dx.compareTo(b.workAreaOrigin.dx);
+        final dx = a.monitorOrigin.dx.compareTo(b.monitorOrigin.dx);
         if (dx != 0) return dx;
-        return a.workAreaOrigin.dy.compareTo(b.workAreaOrigin.dy);
+        return a.monitorOrigin.dy.compareTo(b.monitorOrigin.dy);
       });
 
     final fallbackDisplays = sorted.where((d) {
       final dTrimmed = d.osName?.trim() ?? '';
-      final dHasUsable = _isUsableOsName(dTrimmed);
+      final dHasUsable = isUsableOsName(dTrimmed);
       if (!dHasUsable) return true;
       final dDuplicates =
           all.where((x) => (x.osName?.trim() ?? '') == dTrimmed).length;

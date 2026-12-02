@@ -13,12 +13,15 @@ DisplayInfo _d({
   double originY = 0,
   double scale = 1.0,
   bool primary = false,
+  Offset? position,
+  Offset? workAreaOrigin,
 }) {
   return DisplayInfo(
     id: DisplayId(id),
     osName: name,
     size: Size(width, height),
-    workAreaOrigin: Offset(originX, originY),
+    position: position,
+    workAreaOrigin: workAreaOrigin ?? Offset(originX, originY),
     workAreaSize: Size(width, height),
     scaleFactor: scale,
     isPrimary: primary,
@@ -61,6 +64,7 @@ void main() {
         'Default Monitor',
         'Display',
         'Built-in Display',
+        'Unknown',
       ]) {
         final a = _d(id: 'a', name: generic, primary: true);
         expect(
@@ -79,6 +83,11 @@ void main() {
         'VGA-1',
         'HDMI1',
         'dp2',
+        // Linux/XWayland connector forms (Trin 21).
+        'HDMI-A-1',
+        'DP-1-2',
+        'XWAYLAND0',
+        'Meta-0',
       ]) {
         final a = _d(id: 'a', name: conn, primary: true);
         expect(
@@ -179,6 +188,86 @@ void main() {
       final a = _d(id: 'a', name: 'X');
       final b = _d(id: 'b', name: 'X');
       expect(a, isNot(b));
+    });
+  });
+
+  group('DisplayInfo.monitorOrigin / isSameMonitorAs', () {
+    test('monitorOrigin falls back to workAreaOrigin when no position', () {
+      final a = _d(id: 'a', name: 'X', originX: 10, originY: 20);
+      expect(a.monitorOrigin, const Offset(10, 20));
+    });
+
+    test('monitorOrigin prefers the clean position over the work area', () {
+      final a = _d(
+        id: 'a',
+        name: 'X',
+        position: const Offset(1728, 0),
+        workAreaOrigin: const Offset(1728, 151),
+      );
+      expect(a.monitorOrigin, const Offset(1728, 0));
+    });
+
+    test('work-area-only difference is the same monitor but not ==', () {
+      final a = _d(
+        id: 'a',
+        name: 'DP-3',
+        position: const Offset(1728, 0),
+        workAreaOrigin: const Offset(1728, 35),
+      );
+      final b = _d(
+        id: 'a',
+        name: 'DP-3',
+        position: const Offset(1728, 0),
+        workAreaOrigin: const Offset(1728, 93),
+      );
+      expect(a.isSameMonitorAs(b), isTrue);
+      expect(a == b, isFalse);
+    });
+
+    test('work-area size difference is still the same monitor', () {
+      final a = _d(id: 'a', name: 'X', position: Offset.zero);
+      final b = DisplayInfo(
+        id: a.id,
+        osName: a.osName,
+        size: a.size,
+        position: a.position,
+        workAreaOrigin: a.workAreaOrigin,
+        workAreaSize: const Size(1920, 1000),
+        scaleFactor: a.scaleFactor,
+        isPrimary: a.isPrimary,
+      );
+      expect(a.isSameMonitorAs(b), isTrue);
+    });
+
+    test('null other is not the same monitor', () {
+      expect(_d(id: 'a', name: 'X').isSameMonitorAs(null), isFalse);
+    });
+
+    test('id, name, size, scale, primary, position differences are not same',
+        () {
+      final base = _d(id: 'a', name: 'X', position: Offset.zero);
+      expect(
+          base.isSameMonitorAs(_d(id: 'b', name: 'X', position: Offset.zero)),
+          isFalse);
+      expect(
+          base.isSameMonitorAs(_d(id: 'a', name: 'Y', position: Offset.zero)),
+          isFalse);
+      expect(
+          base.isSameMonitorAs(
+              _d(id: 'a', name: 'X', width: 1280, position: Offset.zero)),
+          isFalse);
+      expect(
+          base.isSameMonitorAs(
+              _d(id: 'a', name: 'X', scale: 2.0, position: Offset.zero)),
+          isFalse);
+      expect(
+          base.isSameMonitorAs(
+              _d(id: 'a', name: 'X', primary: true, position: Offset.zero)),
+          isFalse);
+      expect(
+          base.isSameMonitorAs(
+              _d(id: 'a', name: 'X', position: const Offset(5, 0))),
+          isFalse);
     });
   });
 }

@@ -119,6 +119,8 @@ On Windows, the strip's AppBar reservation worked at launch, but could become st
 
 Manual refresh also calls `WindowService.reassertAppBar()` from the strip refresh button. That path performs a full `ABM_REMOVE` -> `ABM_NEW` -> `_reserveCollapsedSpace()` cycle as a recovery tool when another app overlaps the strip.
 
+> **Update (2026-12-02, F-34).** The call was removed from the button in 695ec9f (the old cycle stranded the strip below its own AppBar) and is now restored for all platforms through the DEC-009 converged path: release -> re-read displays -> move -> `applyState` (register, reserve, then size) -> present. The steps above naming `_reserveCollapsedSpace`/`_doExpand`/`_doCollapse` are historical; see DEC-009 and ARCH.md "Always-Visible Controls". Needs verification on real Windows.
+
 ### Consequences
 -   Display scaling and screen width changes no longer require restarting the app.
 -   The Windows AppBar rect is recalculated in physical pixels after DPI changes.
@@ -364,3 +366,40 @@ Failures are logged at `warning`; the strip then falls back to the plain base be
 - **Do not replace this with a native lower (e.g. `gdk_window_lower` in the runner plugin)
   without Drew's sign-off.** It was tried and abandoned.
 - Supersedes the "zero platform-specific code" wording in ARCH.md §6 and AOQ-8 / AOQ-11.
+
+## DEC-012: Display Identity Ignores Work Area; Linux Display Events via Metrics + Poll
+**Date**: 2026-12-02
+**Status**: Decided (implementation: Sprint F-34)
+**Authors**: Morpheus (Lead), Neo (SWE)
+
+### Context
+On Linux the OS work area includes our own strut, so a strut change counted as a display change and the
+strip crept down 58 px per refresh. nativeapi 0.6.x emits no Linux display events, and connector names
+(DP-1 to DP-3) change on replug, leaving the persisted choice permanently unmatched.
+
+### Decision
+1. Display identity (`DisplayInfo.isSameMonitorAs`) ignores `workAreaOrigin/Size`; our own strut never counts as a display change.
+2. Linux base top is remembered from the strut we sent and applied as a range rule (`reported*dpr <= strutPx + 2` on the same monitor x), not an equality heuristic.
+3. Persisted fingerprints store the clean monitor origin (version 2); legacy y is ignored.
+4. Matching adds a geometry tier (equal size, unique or position-disambiguated) ranked above weak; ambiguous stays in fallback. Geometry/strong matches self-heal the saved name.
+5. Linux refreshes `DisplayService` from `didChangeMetrics` and a 5 s poll; other platforms unchanged.
+6. Overlapping display-change events are queued last-wins instead of dropped.
+
+### Consequences
+Full design: `docs/sprints/F-34-display-change/DISPLAY_CHANGE_FIX_ARCH_2026-12-02.md`. Revisit if nativeapi adds Linux events.
+
+### Amendment 2026-12-02 (Morpheus `*lead review` of F-34 implementation)
+Verdict APPROVE-WITH-CHANGES. Decisions:
+7. `reassertAppBar` does NOT clear the base-top memo (reverses arch section 9 note). The `DisplayService` active display is only refreshed by poll/metrics and may still hold our strut-polluted work area; clearing the memo would re-adopt it as the clean top and restart the creep. Consequence: a foreign panel height change while docked is picked up only on restart. Accepted.
+8. Native x-range inset (task 9) stays evidence-gated; skipped until a live run shows `x=1729` after the loop fix.
+9. Twin-monitor / wrong-monitor mitigation (replaces "accepted twin risk"): the geometry tier (a) applies only when BOTH the saved name and the candidate name are unstable (`!_isUsableOsName`: connector, generic, empty, GDI path), so real model names stay strict and Windows/macOS behaviour for named monitors is unchanged; (b) when a same-name (weak) candidate exists, geometry wins over it only if position-corroborated, otherwise weak wins (a resolution change on the chosen display must not hop to another monitor); (c) it may match uncorroborated when there is no weak candidate (strip placed, no fallback icon) but heals the saved fingerprint ONLY when position-corroborated (`_samePosition`), so a lone same-size monitor never overwrites the saved choice and a returning original (name match) still wins.
+10. Accepted behaviour delta: work-area-only changes (Windows taskbar/other AppBar, macOS menu bar) no longer count as a display change on any platform (arch 4.5).
+
+### Amendment 2 2026-12-02 (Morpheus `*lead review` round 2; final F-34 design)
+Supersedes items 2, 5, 7 and 8 above where they differ. Verdict APPROVE (live verification outstanding).
+11. Linux clean top is MEASURED, not inferred: on a monitor change or refresh the strut is released, the work area re-read every 500 ms until two reads agree and look trustworthy (3 s bound), and only then is the strip moved and docked. The base-top memo is seeded by that measurement and only protects reads taken while our strut is active.
+12. Item 7 reversed: refresh/`reassertAppBar` re-measures with the strut released, so nothing polluted can be re-adopted.
+13. Item 8 closed: `set_strut` insets `x_end` by one logical px. The inclusive-end arithmetic was already correct; the cause (compositor rounding under XWayland scaling) is a hypothesis, so this is a workaround pending a live check. Cost: at most one unreserved column. Arithmetic only, no Switch review.
+14. The refresh button re-places the window on ALL platforms (user request; replaces item 5 "other platforms unchanged" for refresh): `StripController.refreshPlacement` -> release reservation -> `refreshNow` -> prepare -> move -> `applyState` (DEC-009 reserve-before-size). Display changes and refresh share one queued lane in `WindowService`. Windows overrides only `releaseReservation`; the present step pins to the reserved top, not y=0.
+15. Known limits: startup trusts its first work-area read; a primary with no top panel waits the full 3 s; hover during a re-placement is not blocked by the lane (the final re-apply corrects it); Windows `reserveTopBand` always requests left=0/top=0, so AppBar reservation on a secondary monitor is wrong (pre-existing, not introduced here; needs its own fix). Windows and macOS refresh are unverified on real hardware.
+16. Placement failure recovery: if a probe or placement operation throws after releasing the reservation, log the error and reapply the controller's current state once. A shown strip regains its reservation; a hidden strip remains unreserved. Recovery failures are logged without retrying. Later display events or refresh can attempt placement again. Covered with Linux probe failures during measurement and Windows probe failures after AppBar release.

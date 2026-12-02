@@ -61,6 +61,15 @@ class _FakeWindowService extends WindowService {
     }
   }
 
+  int reassertCalls = 0;
+  Completer<void>? reassertBlock;
+
+  @override
+  Future<void> reassertAppBar() async {
+    reassertCalls++;
+    await reassertBlock?.future;
+  }
+
   @override
   Future<void> setWindowMode(WindowMode mode) async {
     windowModeCalls.add(mode);
@@ -253,6 +262,35 @@ void main() {
       await tester.tap(find.byIcon(Icons.refresh));
       await tester.pump();
       expect(fakeController.fetchCalls, equals(1));
+    });
+
+    testWidgets(
+        'tapping refresh re-places the window once; a double tap does not '
+        'overlap', (tester) async {
+      final fakeWS = _FakeWindowService()..reassertBlock = Completer<void>();
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          events: const [],
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pump();
+
+      expect(fakeWS.reassertCalls, 1);
+      expect(fakeController.fetchCalls, 2, reason: 'calendar still refreshes');
+
+      fakeWS.reassertBlock!.complete();
+      await tester.pump();
     });
 
     testWidgets('refresh resets timeline to a fresh collapsed state',

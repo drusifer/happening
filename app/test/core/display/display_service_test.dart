@@ -6,12 +6,14 @@ import 'package:happening/core/display/display_info.dart';
 import 'package:happening/core/display/display_service.dart';
 import 'package:happening/core/display/persisted_display_choice.dart';
 
-DisplayInfo _d(String id, {bool primary = false, double originX = 0}) {
+DisplayInfo _d(String id,
+    {bool primary = false, double originX = 0, double workTop = 0}) {
   return DisplayInfo(
     id: DisplayId(id),
     osName: 'M-$id',
     size: const Size(1920, 1080),
-    workAreaOrigin: Offset(originX, 0),
+    position: Offset(originX, 0),
+    workAreaOrigin: Offset(originX, workTop),
     workAreaSize: const Size(1920, 1080),
     scaleFactor: 1.0,
     isPrimary: primary,
@@ -199,6 +201,66 @@ void main() {
     });
   });
 
+  group('DisplayService — own strut work-area shift (F-34 loop)', () {
+    test(
+        'work-area-only shift (y 35→93→151) stores fresh values but never '
+        'notifies', () async {
+      final probe = _FakeProbe([_d('a', primary: true, workTop: 35)]);
+      final events = _FakeEvents();
+      final svc = DisplayService(
+        probe: probe,
+        events: events,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+
+      var notified = 0;
+      svc.addListener(() => notified += 1);
+
+      for (final y in [93.0, 151.0]) {
+        probe.setDisplays([_d('a', primary: true, workTop: y)]);
+        events.fire();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(svc.activeDisplay!.workAreaOrigin.dy, y,
+            reason: 'fresh read must still be stored');
+        expect(svc.availableDisplays.single.workAreaOrigin.dy, y);
+      }
+      expect(notified, 0,
+          reason: 'our own strut must not look like a display change');
+    });
+
+    test('a real change (size) still notifies', () async {
+      final probe = _FakeProbe([_d('a', primary: true)]);
+      final events = _FakeEvents();
+      final svc = DisplayService(
+        probe: probe,
+        events: events,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      var notified = 0;
+      svc.addListener(() => notified += 1);
+
+      probe.setDisplays([
+        const DisplayInfo(
+          id: DisplayId('a'),
+          osName: 'M-a',
+          size: Size(1280, 720),
+          position: Offset.zero,
+          workAreaOrigin: Offset.zero,
+          workAreaSize: Size(1280, 720),
+          scaleFactor: 1.0,
+          isPrimary: true,
+        ),
+      ]);
+      events.fire();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(notified, 1);
+    });
+  });
+
   group('DisplayService — choice change at runtime', () {
     test('setChoiceResolver re-resolves active without an event', () async {
       final a = _d('a', primary: true);
@@ -275,10 +337,11 @@ void main() {
     });
 
     test('no match returns null and does not call onWeakMatch', () {
+      // Size differs from every available display so no tier can match.
       const choice = PersistedDisplayChoice(
         osName: 'gone',
-        widthLogical: 1920,
-        heightLogical: 1080,
+        widthLogical: 1600,
+        heightLogical: 900,
         xOffsetLogical: 0,
         yOffsetLogical: 0,
       );
@@ -322,8 +385,8 @@ void main() {
         () async {
       const choice = PersistedDisplayChoice(
         osName: 'M-b',
-        widthLogical: 1920,
-        heightLogical: 1080,
+        widthLogical: 1600,
+        heightLogical: 900,
         xOffsetLogical: 0,
         yOffsetLogical: 0,
       );
@@ -339,10 +402,11 @@ void main() {
 
     test('hoisted onWeakMatch is triggered on weak match during refresh',
         () async {
+      // 1600x900 matches no available size, so only the name matches (weak).
       const choice = PersistedDisplayChoice(
         osName: 'M-b',
-        widthLogical: 1920,
-        heightLogical: 1080,
+        widthLogical: 1600,
+        heightLogical: 900,
         xOffsetLogical: 0,
         yOffsetLogical: 0,
       );
@@ -374,8 +438,8 @@ void main() {
       final a = _d('a', primary: true);
       const choice = PersistedDisplayChoice(
         osName: 'M-b',
-        widthLogical: 1920,
-        heightLogical: 1080,
+        widthLogical: 1600,
+        heightLogical: 900,
         xOffsetLogical: 0,
         yOffsetLogical: 0,
       );
@@ -402,6 +466,233 @@ void main() {
       await svc.setPersistedChoice(choice);
       expect(svc.activeDisplay, available);
       expect(weakCallbacks, 1);
+    });
+  });
+
+  group('F-34 self-healing fingerprint (Trin 23)', () {
+    DisplayInfo dp(String name, {double x = 0, bool primary = false}) =>
+        DisplayInfo(
+          id: const DisplayId('0'),
+          osName: name,
+          size: const Size(1920, 1080),
+          position: Offset(x, 0),
+          workAreaOrigin: Offset(x, 35),
+          workAreaSize: const Size(1920, 1045),
+          scaleFactor: 1.0,
+          isPrimary: primary,
+        );
+
+    PersistedDisplayChoice saved(String name,
+            {double x = 0, int version = 2}) =>
+        PersistedDisplayChoice(
+          osName: name,
+          widthLogical: 1920,
+          heightLogical: 1080,
+          xOffsetLogical: x,
+          yOffsetLogical: version >= 2 ? 0 : 151,
+          version: version,
+        );
+
+    test('geometry match heals once to a v2 fingerprint of the new display',
+        () async {
+      final healed = <PersistedDisplayChoice>[];
+      final probe = _FakeProbe([dp('DP-3', x: 1728, primary: true)]);
+      final events = _FakeEvents();
+      final svc = DisplayService(
+        probe: probe,
+        events: events,
+        initialChoice: saved('DP-1', x: 1728),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(svc.isInFallback, isFalse);
+      expect(healed, hasLength(1));
+      expect(healed.single.osName, 'DP-3');
+      expect(healed.single.version, 2);
+
+      // Second refresh: now an exact match, no further heal.
+      events.fire();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(healed, hasLength(1), reason: 'no write loop');
+    });
+
+    test('strong match heals (position moved)', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final svc = DisplayService(
+        probe: _FakeProbe([dp('DP-3', x: 1920, primary: true)]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-3', x: 0),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(healed.single.xOffsetLogical, 1920);
+    });
+
+    test('exact match on a legacy v1 choice heals to v2', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final svc = DisplayService(
+        probe: _FakeProbe([dp('DP-3', x: 1728, primary: true)]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-3', x: 1728, version: 1),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(healed, hasLength(1));
+      expect(healed.single.version, 2);
+      expect(healed.single.yOffsetLogical, 0);
+    });
+
+    test('exact match on a v2 choice does not heal', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final svc = DisplayService(
+        probe: _FakeProbe([dp('DP-3', x: 1728, primary: true)]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-3', x: 1728),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(healed, isEmpty);
+    });
+
+    test('weak match never heals', () async {
+      final healed = <PersistedDisplayChoice>[];
+      const weakDisplay = DisplayInfo(
+        id: DisplayId('0'),
+        osName: 'DP-3',
+        size: Size(1280, 720),
+        position: Offset.zero,
+        workAreaOrigin: Offset.zero,
+        workAreaSize: Size(1280, 720),
+        scaleFactor: 1.0,
+        isPrimary: true,
+      );
+      final svc = DisplayService(
+        probe: _FakeProbe([weakDisplay]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-3'),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(svc.activeDisplay, weakDisplay);
+      expect(healed, isEmpty);
+    });
+
+    test('setPersistedChoice passes the heal callback to the new resolver',
+        () async {
+      final healed = <PersistedDisplayChoice>[];
+      final svc = DisplayService(
+        probe: _FakeProbe([dp('DP-3', primary: true)]),
+        events: _FakeEvents(),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      await svc.setPersistedChoice(saved('DP-1'));
+      expect(healed.single.osName, 'DP-3');
+    });
+
+    test(
+        'uncorroborated unique geometry places the strip (no fallback) but '
+        'does NOT heal', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final other = dp('DP-3', x: 0, primary: true);
+      final svc = DisplayService(
+        probe: _FakeProbe([other]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-1', x: 1920),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(svc.isInFallback, isFalse);
+      expect(svc.activeDisplay, other);
+      expect(healed, isEmpty);
+    });
+
+    test('corroborated geometry heals exactly once across refreshes', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final events = _FakeEvents();
+      final svc = DisplayService(
+        probe: _FakeProbe([dp('DP-3', x: 1920, primary: true)]),
+        events: events,
+        initialChoice: saved('DP-1', x: 1920),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      for (var i = 0; i < 3; i++) {
+        events.fire();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(healed, hasLength(1));
+    });
+
+    group('twin monitors (Trin): unplug / replug the chosen one', () {
+      // Chosen: 1920x1080 at x=1920. Other: same size at x=0.
+      Future<void> run(String chosenName, String otherName) async {
+        final healed = <PersistedDisplayChoice>[];
+        final chosen = dp(chosenName, x: 1920);
+        final other = dp(otherName, x: 0, primary: true);
+        final probe = _FakeProbe([other, chosen]);
+        final events = _FakeEvents();
+        final svc = DisplayService(
+          probe: probe,
+          events: events,
+          initialChoice: PersistedDisplayChoice.fromDisplay(chosen),
+          onChoiceHealed: healed.add,
+          sleep: _zeroSleep,
+        );
+        await svc.initialize();
+        expect(svc.activeDisplay, chosen);
+
+        probe.setDisplays([other]); // unplug
+        events.fire();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(healed, isEmpty, reason: 'unplug must not overwrite the choice');
+
+        probe.setDisplays([other, chosen]); // replug
+        events.fire();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(svc.activeDisplay, chosen, reason: 'original preference back');
+        expect(svc.isInFallback, isFalse);
+        expect(healed, isEmpty);
+      }
+
+      test('real model names (Dell / ASUS): fallback, then Dell restored',
+          () async {
+        await run('Dell U2723QE', 'ASUS PA32UCX');
+      });
+
+      test('connector names: placed uncorroborated, never healed, restored',
+          () async {
+        await run('DP-1', 'HDMI-1');
+      });
+    });
+
+    test('ambiguous geometry does not heal and stays in fallback', () async {
+      final healed = <PersistedDisplayChoice>[];
+      final svc = DisplayService(
+        probe: _FakeProbe([
+          dp('DP-3', x: 0, primary: true),
+          dp('HDMI-1', x: 1920),
+        ]),
+        events: _FakeEvents(),
+        initialChoice: saved('DP-1', x: 9999),
+        onChoiceHealed: healed.add,
+        sleep: _zeroSleep,
+      );
+      await svc.initialize();
+      expect(svc.isInFallback, isTrue);
+      expect(healed, isEmpty);
     });
   });
 

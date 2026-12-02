@@ -13,6 +13,8 @@
 //
 // ---------------------------------------------------------------------------
 
+import 'dart:ui' show Offset;
+
 import 'package:logging/logging.dart';
 import 'package:screen_retriever/screen_retriever.dart' as sr;
 
@@ -49,6 +51,7 @@ class ScreenRetrieverDisplayProbe implements DisplayProbe {
       id: DisplayId('${d.id}'),
       osName: d.name,
       size: size,
+      position: Offset(d.position.x, d.position.y),
       workAreaOrigin: workArea.topLeft,
       workAreaSize: workArea.size,
       scaleFactor: d.scaleFactor,

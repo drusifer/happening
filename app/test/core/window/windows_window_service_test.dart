@@ -28,7 +28,25 @@ class FakeWin32Desktop {
   double dpr = 1.0;
   int? reservedBandHeightPx; // physical px; null when no AppBar reservation
 
+  /// Models 695ec9f's finding: an AppBar window that is RE-registered
+  /// (ABM_REMOVE → ABM_NEW) can drift below its own strut a beat later, unless
+  /// a metrics change (the 1px shrink-settle of presentInitialFrame) follows.
+  bool _released = false;
+  bool _driftPending = false;
+
+  /// The late (~150ms) Win32 re-evaluation.
+  void lateReevaluation() {
+    final band = reservedBandHeightPx;
+    if (_driftPending && band != null) {
+      position = Offset(position.dx, band / dpr);
+    }
+    _driftPending = false;
+  }
+
   void setSize(Size s) {
+    if (reservedBandHeightPx != null && s.height < size.height) {
+      _driftPending = false;
+    }
     size = s;
     _maybeRelocate();
   }
@@ -39,11 +57,16 @@ class FakeWin32Desktop {
   }
 
   void reserveBand(int heightPx) {
+    if (_released) _driftPending = true;
+    _released = false;
     reservedBandHeightPx = heightPx;
     _maybeRelocate();
   }
 
-  void releaseBand() => reservedBandHeightPx = null;
+  void releaseBand() {
+    if (reservedBandHeightPx != null) _released = true;
+    reservedBandHeightPx = null;
+  }
 
   // If the window sits at/above the band top and its PHYSICAL height exceeds the
   // band (physical px), Windows pushes it down into the work area. Window
@@ -121,10 +144,14 @@ DisplayInfo _display({double width = 1920}) => DisplayInfo(
     );
 
 class _StubProbe implements DisplayProbe {
-  _StubProbe(this._displays);
-  final List<DisplayInfo> _displays;
+  _StubProbe(this.displays);
+  List<DisplayInfo> displays;
+  bool fail = false;
   @override
-  Future<List<DisplayInfo>> getAll() async => List.of(_displays);
+  Future<List<DisplayInfo>> getAll() async {
+    if (fail) throw StateError('probe failed');
+    return List.of(displays);
+  }
 }
 
 class _StubEvents implements DisplayEvents {
@@ -461,7 +488,183 @@ void main() {
       // Same unified flow as init: drop the bar (re-broadcast), re-register,
       // reserve, then position AFTER reserving, then present (same as show).
       expect(appBar.calls, ['dispose', 'register', 'reserve', 'present']);
-      verify(mockWM.setPosition(const Offset(0, 100))).called(1);
+      // Both applyState and the present pin to the reserved top.
+      final positions =
+          verify(mockWM.setPosition(captureAny, animate: anyNamed('animate')))
+              .captured;
+      expect(positions.last, const Offset(0, 100));
+    });
+  });
+
+  // F-34: the strip's refresh button re-places the window. The old
+  // reassertAppBar was removed from it by 695ec9f because ABM_REMOVE→NEW
+  // stranded the strip below its own AppBar; it now takes the converged path.
+  group('WindowsWindowService refresh re-placement', () {
+    late _StubProbe probe;
+    late WindowsWindowService service;
+    late StripController controller;
+    late List<String> log;
+
+    DisplayInfo moved({double width = 2560, double x = 100}) => DisplayInfo(
+          id: const DisplayId('0'),
+          osName: 'M-0',
+          size: Size(width, 1080),
+          workAreaOrigin: Offset(x, 0),
+          workAreaSize: Size(width, 1080),
+          scaleFactor: 1.0,
+          isPrimary: true,
+        );
+
+    setUp(() async {
+      probe = _StubProbe([_display()]);
+      displayService = DisplayService(
+        probe: probe,
+        events: _StubEvents(),
+        sleep: (_) async {},
+      );
+      await displayService.initialize();
+      log = appBar.calls;
+      when(mockWM.setSize(any, animate: anyNamed('animate')))
+          .thenAnswer((i) async {
+        log.add('setSize');
+        desktop.setSize(i.positionalArguments[0] as Size);
+      });
+      when(mockWM.setPosition(any, animate: anyNamed('animate')))
+          .thenAnswer((i) async {
+        log.add('setPosition');
+        desktop.setPosition(i.positionalArguments[0] as Offset);
+      });
+      service = WindowsWindowService(
+        windowManager: mockWM,
+        displayService: displayService,
+        appBar: appBar,
+      );
+      controller = StripController(windowService: service);
+      addTearDown(() {
+        controller.dispose();
+        service.dispose();
+      });
+      await service.initialize(initialFontSizePx: kDefaultFontSizePx);
+      await service.presentInitialFrame();
+      appBar.calls.clear();
+    });
+
+    test(
+        'collapsed: a strip stranded below its strut ends inside the band, '
+        'also after the late OS re-evaluation', () async {
+      desktop.position = Offset(0, appBar.lastHeightPx!.toDouble());
+
+      await controller.refreshPlacement();
+      desktop.lateReevaluation();
+
+      expect(desktop.position, Offset.zero);
+      expect(
+          desktop.size.height.round(), lessThanOrEqualTo(appBar.lastHeightPx!));
+      expect(desktop.reservedBandHeightPx, isNotNull);
+      expect(appBar.isRegistered, isTrue);
+    });
+
+    test('releases first, then moves, then reserves before sizing', () async {
+      await service.reassertAppBar();
+
+      final dispose = log.indexOf('dispose');
+      final register = log.indexOf('register');
+      expect(dispose, 0, reason: 'ABM_REMOVE before anything moves');
+      expect(log.indexOf('setPosition'), greaterThan(dispose));
+      expect(log.indexOf('reserve'), greaterThan(register));
+      expect(log.indexOf('setSize'), greaterThan(log.indexOf('reserve')),
+          reason: 'reserve BEFORE sizing (init order, DEC-009)');
+      expect(log, contains('present'));
+    });
+
+    test('re-reads the displays even though no display event fired', () async {
+      probe.displays = [moved()];
+
+      await controller.refreshPlacement();
+      desktop.lateReevaluation();
+
+      expect(desktop.position, const Offset(100, 0));
+      expect(desktop.size.width, 2560);
+      expect(appBar.lastWidthPx, 2560);
+    });
+
+    test('a non-zero band top (another top AppBar) is respected', () async {
+      appBar.rcTopToReturn = 40;
+
+      await controller.refreshPlacement();
+
+      expect(desktop.position, const Offset(0, 40),
+          reason: 'the present must pin to the reserved top, not y=0');
+    });
+
+    // The fake's relocation rule is about a window taller than its band, which
+    // an expanded card is by design (DEC-009 validated expand holds the top on
+    // real Windows), so this asserts the requested geometry and order.
+    test('expanded: re-registers, reserves before sizing, stays expanded',
+        () async {
+      await controller.expand();
+      appBar.calls.clear();
+      clearInteractions(mockWM);
+
+      await service.reassertAppBar();
+
+      expect(log.first, 'dispose');
+      expect(log.indexOf('reserve'), greaterThan(log.indexOf('register')));
+      expect(log.indexOf('setSize'), greaterThan(log.indexOf('reserve')));
+      expect(appBar.isRegistered, isTrue);
+      expect(appBar.lastHeightPx, service.getCollapsedHeight().ceil(),
+          reason: 'the band is always the collapsed height');
+      final positions =
+          verify(mockWM.setPosition(captureAny, animate: anyNamed('animate')))
+              .captured;
+      expect(positions.last, Offset.zero);
+      expect(controller.state, StripState.expandedShown);
+    });
+
+    test('hidden: never registers an AppBar, stays a mini pill at the top',
+        () async {
+      await controller.hide();
+      probe.displays = [moved()];
+      appBar.calls.clear();
+
+      await controller.refreshPlacement();
+
+      expect(log, isNot(contains('register')));
+      expect(log, isNot(contains('reserve')));
+      expect(log, isNot(contains('present')));
+      expect(appBar.isRegistered, isFalse);
+      expect(desktop.position, const Offset(100, 0));
+      expect(desktop.size.width, service.getMiniWidth(kDefaultFontSizePx));
+    });
+
+    // F1: ABM_REMOVE has happened when the re-read fails.
+    for (final hidden in [false, true]) {
+      test(
+          'probe failure after release: '
+          '${hidden ? 'hidden stays unreserved' : 're-registers the AppBar'}',
+          () async {
+        if (hidden) await controller.hide();
+        appBar.calls.clear();
+        probe.fail = true;
+
+        await controller.refreshPlacement();
+
+        expect(appBar.isRegistered, !hidden);
+        expect(log.where((c) => c == 'reserve'), hidden ? isEmpty : isNotEmpty);
+        if (!hidden) {
+          desktop.lateReevaluation();
+          expect(desktop.position, Offset.zero);
+        }
+      });
+    }
+
+    test('double refresh runs one re-placement', () async {
+      await Future.wait(
+          [controller.refreshPlacement(), controller.refreshPlacement()]);
+
+      // The collapse step re-pins (reserve + present) without a dispose; only
+      // the re-placement releases the AppBar.
+      expect(log.where((c) => c == 'dispose'), hasLength(1));
     });
   });
 

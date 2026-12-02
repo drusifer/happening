@@ -82,8 +82,12 @@ abstract class WindowResizeStrategy {
   /// `gdk_display_get_monitor_at_window`, so no native call is needed here.
   /// On Windows, WindowService is expected to call `reassertAppBar()` after
   /// this method returns so the AppBar reservation moves with the strip.
-  Future<void> moveToDisplay(DisplayInfo display) async {
-    await wm.setPosition(display.workAreaOrigin);
+  ///
+  /// [origin] overrides the target position (default: the display's work-area
+  /// origin). Linux passes its remembered clean top so our own strut cannot
+  /// walk the strip down the screen.
+  Future<void> moveToDisplay(DisplayInfo display, {Offset? origin}) async {
+    await wm.setPosition(origin ?? display.workAreaOrigin);
   }
 
   void dispose() {

@@ -67,12 +67,13 @@ class DisplayService extends ChangeNotifier {
     Duration debounce = const Duration(milliseconds: 250),
     Future<void> Function(Duration) sleep = _realSleep,
     this.onWeakMatch,
+    this.onChoiceHealed,
   })  : _probe = probe,
         _events = events,
         _choiceResolver = choiceResolver ??
             (initialChoice != null
                 ? FingerprintChoiceResolver(initialChoice,
-                    onWeakMatch: onWeakMatch)
+                    onWeakMatch: onWeakMatch, onHealed: onChoiceHealed)
                 : const _NullChoiceResolver()),
         _debounce = debounce,
         _sleep = sleep;
@@ -84,6 +85,11 @@ class DisplayService extends ChangeNotifier {
   final Future<void> Function(Duration) _sleep;
   final void Function(PersistedDisplayChoice choice, DisplayInfo display)?
       onWeakMatch;
+
+  /// Called when a persisted choice matched by geometry/strong/legacy-exact
+  /// and a fresher fingerprint of the matched display should be saved. The
+  /// owner persists it (e.g. into settings).
+  final void Function(PersistedDisplayChoice healed)? onChoiceHealed;
 
   void Function()? _cancelSubscription;
   bool _initialized = false;
@@ -127,7 +133,8 @@ class DisplayService extends ChangeNotifier {
   /// registered [onWeakMatch] callback.
   Future<void> setPersistedChoice(PersistedDisplayChoice? choice) async {
     await setChoiceResolver(
-      FingerprintChoiceResolver(choice, onWeakMatch: onWeakMatch),
+      FingerprintChoiceResolver(choice,
+          onWeakMatch: onWeakMatch, onHealed: onChoiceHealed),
     );
   }
 
@@ -138,6 +145,20 @@ class DisplayService extends ChangeNotifier {
     _initialized = true;
     _cancelSubscription = _events.subscribe(_onEvent);
     await _refresh();
+  }
+
+  /// Asks for a (debounced, coalesced) re-read of the host displays. For
+  /// platforms whose [DisplayEvents] never fire (Linux nativeapi has no display
+  /// events), callers drive refreshes themselves from other signals such as
+  /// `didChangeMetrics` and a safety poll.
+  void requestRefresh() => _onEvent();
+
+  /// Re-reads the host displays right now (no debounce) and returns the active
+  /// display from that read. For callers that need a fresh work area rather
+  /// than the cached one.
+  Future<DisplayInfo?> refreshNow() async {
+    await _refresh();
+    return _active;
   }
 
   void _onEvent() {
@@ -179,10 +200,12 @@ class DisplayService extends ChangeNotifier {
 
     final autoReturned = _isInFallback && !nextInFallback && nextMatch != null;
 
-    final changed = !_listEquals(next, _available) ||
-        _active != nextActive ||
+    // Identity, not equality: our own strut/AppBar shifts the work area, and
+    // that must never read as a display change (it fed back into itself).
+    final changed = !_sameMonitors(next, _available) ||
+        !_sameMonitor(_active, nextActive) ||
         _isInFallback != nextInFallback ||
-        _persistedChoiceMatch != nextMatch;
+        !_sameMonitor(_persistedChoiceMatch, nextMatch);
 
     _available = next;
     _active = nextActive;
@@ -200,10 +223,13 @@ class DisplayService extends ChangeNotifier {
 
   bool _hasPersistedPreference() => _choiceResolver.hasPreference;
 
-  bool _listEquals(List<DisplayInfo> a, List<DisplayInfo> b) {
+  bool _sameMonitor(DisplayInfo? a, DisplayInfo? b) =>
+      a == null ? b == null : a.isSameMonitorAs(b);
+
+  bool _sameMonitors(List<DisplayInfo> a, List<DisplayInfo> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
+      if (!a[i].isSameMonitorAs(b[i])) return false;
     }
     return true;
   }
@@ -237,36 +263,64 @@ class DisplayIdChoiceResolver implements DisplayChoiceResolver {
 }
 
 /// Resolves a [PersistedDisplayChoice] against the available displays using
-/// the 3-tier match algorithm (exact → strong → weak). Used in production to
-/// recover the user's persisted choice across app restarts where the raw
-/// `Display.id` may not be stable.
+/// the 4-tier match algorithm (exact → strong → geometry → weak). Used in
+/// production to recover the user's persisted choice across app restarts where
+/// the raw `Display.id` and connector name may not be stable.
 ///
 /// Emits a warning to [onWeakMatch] when the fingerprint matches by name
-/// only (different size or position) — useful for UI telemetry that wants
-/// to inform the user "we picked your monitor but couldn't be sure."
+/// only (different size) — useful for UI telemetry that wants to inform the
+/// user "we picked your monitor but couldn't be sure."
+///
+/// Self-heals: on a position-corroborated geometry, strong, or legacy (v1)
+/// exact match it builds a
+/// fresh fingerprint of the matched display, adopts it, and reports it via
+/// [onHealed] so the owner can persist it. The next resolve is then an exact
+/// v2 match, so there is no write loop. A weak match never heals.
 class FingerprintChoiceResolver implements DisplayChoiceResolver {
   FingerprintChoiceResolver(
-    this.choice, {
+    PersistedDisplayChoice? choice, {
     this.onWeakMatch,
-  });
+    this.onHealed,
+  }) : _choice = choice;
 
-  final PersistedDisplayChoice? choice;
+  PersistedDisplayChoice? _choice;
+  PersistedDisplayChoice? get choice => _choice;
+
   final void Function(PersistedDisplayChoice choice, DisplayInfo display)?
       onWeakMatch;
+  final void Function(PersistedDisplayChoice healed)? onHealed;
 
   @override
-  bool get hasPreference => choice != null;
+  bool get hasPreference => _choice != null;
 
   @override
   DisplayInfo? resolve(List<DisplayInfo> available) {
-    final c = choice;
+    final c = _choice;
     if (c == null) return null;
     final match = c.matchIn(available);
     if (match == null) return null;
-    if (match.strength == PersistedDisplayChoiceMatchStrength.weak) {
-      onWeakMatch?.call(c, match.display);
+    switch (match.strength) {
+      case PersistedDisplayChoiceMatchStrength.weak:
+        onWeakMatch?.call(c, match.display);
+      case PersistedDisplayChoiceMatchStrength.geometry:
+        // An uncorroborated geometry match still places the strip, but a
+        // different same-size monitor must not overwrite the saved choice.
+        if (c.samePosition(match.display)) _heal(match.display);
+      case PersistedDisplayChoiceMatchStrength.strong:
+        _heal(match.display);
+      case PersistedDisplayChoiceMatchStrength.exact:
+        if (c.version < PersistedDisplayChoice.currentVersion) {
+          _heal(match.display);
+        }
     }
     return match.display;
+  }
+
+  void _heal(DisplayInfo display) {
+    final fresh = PersistedDisplayChoice.fromDisplay(display);
+    if (fresh == _choice) return;
+    _choice = fresh;
+    onHealed?.call(fresh);
   }
 }
 

@@ -288,7 +288,8 @@ class _TimelineStripState extends State<TimelineStrip>
         _layout = null;
       });
     }
-    await _stripController.collapse();
+    // Collapse, then re-place the window; a second click shares this run.
+    await _stripController.refreshPlacement();
 
     _log.fine('TimelineStrip.resetFreshCollapsed DONE '
         'hovered=${_hoveredEvent != null} hovering=$_isHoveringStrip '
@@ -1132,12 +1133,12 @@ class _TimelineStripState extends State<TimelineStrip>
           _IconButton(
             icon: Icons.refresh,
             onTap: () {
-              // Refresh = reload calendars + reset the view to fresh-collapsed.
-              // It deliberately does NOT touch the strut/AppBar anymore: the old
-              // reassertAppBar here was a band-aid for non-deterministic strut
-              // behavior, and tearing the AppBar down (ABM_REMOVE→NEW) is exactly
-              // what stranded the strip below the strut. See
-              // docs/WINDOW_ENTRYPOINT_CONVERGENCE_PLAN.md.
+              // Refresh = reload calendars, reset the view to fresh-collapsed,
+              // and re-place the window (re-read displays, re-reserve, move).
+              // The last two are sequenced by StripController.refreshPlacement.
+              // The re-placement takes the converged applyState order
+              // (reserve before size), which is what makes the AppBar cycle
+              // safe on Windows again (DEC-009, 695ec9f).
               unawaited(widget.calendarController!.refresh());
               unawaited(_resetToFreshCollapsedState());
             },

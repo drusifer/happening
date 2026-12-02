@@ -39,6 +39,10 @@ class WindowsWindowService extends WindowService {
   final bool _enableWindowsAppBar;
   final WindowsAppBar _appBar;
 
+  /// Logical top of the band from the last reservation (0 unless another top
+  /// AppBar pushed ours down). The present step pins to it.
+  double _reservedTop = 0;
+
   @override
   double toLogicalWidth(double reportedWidth, double dpr) =>
       dpr > 0 ? reportedWidth / dpr : reportedWidth;
@@ -96,12 +100,14 @@ class WindowsWindowService extends WindowService {
     final double xOffset = activeDisplay?.workAreaOrigin.dx ?? 0;
     if (state == StripState.hidden || windowMode != WindowMode.reserved) {
       _appBar.dispose();
+      _reservedTop = 0;
       return Offset(xOffset, 0);
     }
     if (!_appBar.isRegistered) _appBar.register();
     final rcTop =
         _appBar.reserveTopBand(widthPx: _bandWidthPx, heightPx: _bandHeightPx);
-    final origin = Offset(xOffset, rcTop / dpr);
+    _reservedTop = rcTop / dpr;
+    final origin = Offset(xOffset, _reservedTop);
     _log.fine(
         'applyReservation: $state reserved → origin=$origin (rcTop=$rcTop)');
     return origin;
@@ -118,7 +124,7 @@ class WindowsWindowService extends WindowService {
     // strut) — GEO trace 2026-06-19 19:55 showed +1px stranded it at y=73.
     // Shrinking stays inside the band, so the window keeps its position.
     final h = getCollapsedHeight();
-    final origin = Offset(activeDisplay?.workAreaOrigin.dx ?? 0, 0);
+    final origin = Offset(activeDisplay?.workAreaOrigin.dx ?? 0, _reservedTop);
     _log.fine(
         'presentInitialFrame: 1px shrink-settle ${h - 1}→$h, pin=$origin');
     await strategy.applySize(Size(screenWidth, h - 1), position: origin);
@@ -185,20 +191,15 @@ class WindowsWindowService extends WindowService {
     }
   }
 
-  /// Re-broadcasts the work-area reservation (e.g. when the strip overlaps
-  /// other windows) through the SAME flow as everything else: drop the AppBar
-  /// (ABM_REMOVE forces Windows to re-announce the work area), then re-apply the
-  /// current state via [reapplyCurrentState] — which re-registers (ABM_NEW), reserves,
-  /// and positions in the correct reserve-then-position order. No bespoke
-  /// performResize/setPosition sequence that can drift from init/hide/show.
+  /// First step of [reassertAppBar]: drop the AppBar (ABM_REMOVE makes Windows
+  /// re-announce the work area) BEFORE the displays are re-read and the window
+  /// is moved. The re-apply that follows takes the converged init/show order —
+  /// register (ABM_NEW) → reserve → size at the reserved origin → present
+  /// ([afterReapplyState]) — which is what keeps the strip inside its band
+  /// (695ec9f, DEC-009). Hidden or overlay never re-registers.
   @override
-  Future<void> reassertAppBar() async {
-    if (windowMode != WindowMode.reserved || !_appBar.isRegistered) {
-      await super.reassertAppBar();
-      return;
-    }
-    _log.fine('reassertAppBar: dispose + reapplyCurrentState');
-    _appBar.dispose(); // ABM_REMOVE → re-broadcast work area
-    await reapplyCurrentState();
+  Future<void> releaseReservation() async {
+    _log.fine('releaseReservation: registered=${_appBar.isRegistered}');
+    _appBar.dispose();
   }
 }
