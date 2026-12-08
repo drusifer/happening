@@ -54,7 +54,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/flutter/flutter.git
-        tag: 3.47.7                # keep in step with the Flutter used for other platforms
+        tag: 3.50.1                # Dart 3.14 required by the native window/display packages
         dest: flutter
       - type: dir
         path: ../app
