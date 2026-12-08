@@ -1,3 +1,14 @@
+# Next Steps — 2026-12-07
+
+## Next Sprint Queue — TimelineStrip UX Simplification + F-33
+Queued with Morpheus (`agents/morpheus/BACKLOG.md`, 2026-12-07):
+1. **`UX-01` (`R5`) — Unify Countdown & Audio Target Policy:** Extract duplicated countdown target / urgency / audio-cue logic out of `_buildMiniWidget` and `_buildCountdownPositioned` (`timeline_strip.dart`) into a standalone `CountdownController` / `ReminderPolicy`.
+2. **`UX-02` — Extract Hover, Latch & Strip UI Interaction State:** Pull pointer hit-testing, card latching, and overlay/panel interaction state out of `_TimelineStripState` into a unit-testable coordinator over `TimelineLayout` (`isEventVisible`) and `StripController`.
+3. **Pair with `F-33` Countdown Swing (below):** Extract `UX-01` first/alongside so `F-33` doesn't add more state to `_TimelineStripState`.
+4. **Carried F-35 Follow-Ons (`PM_CLOSEOUT_REVIEW.md`):** User-scheduled `UAT-F35-05` hardware sleep/wake & 48h soak (`PENDING`), `app/integration_test/` harness, and cross-platform/release hygiene.
+
+---
+
 # Next Steps — 2026-10-02
 
 ## F-33 Countdown Swing — QUEUED for *bloop plan (not started)

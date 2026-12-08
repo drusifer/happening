@@ -1,59 +1,27 @@
-# Cypher Agent State — Sprint F-33 (Countdown Swing)
+# Cypher Agent State — F-35 Reliability Foundations
 
 ## Context
-- F-33 requested by Drew 2026-10-02; Tier 2 fast-track. Combined stories+arch with Morpheus: `docs/sprints/F-33/F33_COUNTDOWN_SWING_STORIES_ARCH.md`.
-- 3 stories / 9 ACs. Threshold 10s (Drew's number) — NOT the 30s big-scale phase.
-- OQ-F33-1..5 have defaults so Neo is unblocked; Drew may override.
+
+- User requested `/sprint reliability refactor` on 2026-12-03 after accepting Morpheus's review and a focused domain model. The app supports ADHD time awareness; silently stale time or appointments are critical failures.
+- Canonical inputs: `docs/SDLC.md` (Stage0 ready), `docs/TIMELINE_RELIABILITY_REVIEW.md`, `docs/DOMAIN.md`, `docs/PRD.md`, existing incident diagnostics and user reports. Morpheus owns domain/architecture; Mouse owns root `task.md`.
+- The observed native-clock freeze occurred while Dart remained active. Private debugger clock-thaw recovery is diagnostic evidence only; initiating cause remains unproven. Local PID 237798 must remain untouched; the user controls sleep/wake and long-use testing.
+- Baseline evidence supplied by parent: 622 passing tests, 5 legitimate platform skips and 2 old golden failures. F35-01 requires inspected correction and green tests/lint before pure structural extraction; no blind rebaseline/removal.
+- Six bounded stories separate explicit failure fixes from behavior-preserving extraction. Retain last-good calendar results with source/account freshness; correct failed-value retry and waiter outcomes; establish single visibility/native ownership; characterize native GTK behavior separately.
+- Independent warning services, new sounds, automatic restarts, persisted appointments and reminder catch-up policy are deferred pending separate product/user decisions. Source tests cannot prove physical presentation or unattended reliability.
+- Current ownership changes: new `docs/sprints/F-35-reliability/USER_STORIES.md`, this state file and shared CHAT entries. Other agents' and pre-existing source/diagnostic/Flatpak changes remain preserved. No commits, push, merge, version, install or deployment authorized by this sprint.
+- Historical F-33 story work remains recorded in `docs/sprints/F-33/F33_COUNTDOWN_SWING_STORIES_ARCH.md`; unrelated unfinished work is not absorbed into F-35.
 
 ## Current Task
-**Status:** Done (100%) — stories written, Smith approved with AC-9 added.
+
+**Status:** Stage 3 `C.5` `*pm review F-35` complete (`PM_CLOSEOUT_REVIEW.md`): **Local implementation & isolated UAT APPROVED; dependable unattended-use & release sign-off WITHHELD (`PENDING` user hardware sleep/wake & 48h soak)**.
+
+- Verified Phases 1–12 local execution (`730 PASS / 5 macOS OAuth skips / 0 FAIL`, lint exit `0`, isolated `66s` release/debug `mutter` Xwayland UAT `PASS`, Phase 11 spike code reverted cleanly).
+- Accepted 4 follow-on backlog items from Mouse's retro (`sprint_log.md`): (1) `UAT-F35-05` hardware sleep/wake (`20` cycles) + `1,000` transitions + `48h` soak; (2) `R5` out-of-band health alerting & `CountdownController` extraction; (3) `app/integration_test/` automated Linux integration harness; (4) Windows/macOS real hardware checks + Snap/Flatpak version-sync cleanup.
+- Kept sprint **open at local closeout** per `task.md` (`C.5`): no commit, push, merge, tag, version bump, install, or deploy authorized.
 
 ## Next Steps
-- Relay any Drew answers to OQ-F33-1..5 into the doc before Phase B.
-- After ship: mark F-33 SHIPPED in docs/PRD.md V2 table.
 
----
+1. Hand off to `@Oracle *ora report F35` (`C.6`) so `CHAT.md` archive captures this decision cleanly while preserving pending acceptance records.
+2. Reopen only upon user-scheduled hardware sleep/wake & `48h` soak execution (`UAT-F35-05`).
 
-# Agent State Template
-
-Agents *must* use this for keeping their `state.md` file organized. One file, three sections — this is the only state a persona writes on exit and reads on entry.
-
-## Context
-> ## Recent Decisions
->
-> ## Key Findings
-> - {WHAT}:
->   - {WHY}
->
-> ## Important Notes
-> {EXTENSIVE Notes}
-
-## Current Task
-**Status:** Not started
-**Assigned to:** N/A
-**Started:** N/A
-
-### Task Description
-No active task
-
-### Progress
-- [ ] Not started
-
-### Blockers
-None
-
-### Oracle Consultations
-None yet
-
-## Next Steps
-### Immediate Next Action
-None planned
-
-### Waiting On
-None
-
-### Planned Work
-- [ ] No planned work
-
----
-*Last updated: [timestamp]*
+*Last updated: 2026-12-05*

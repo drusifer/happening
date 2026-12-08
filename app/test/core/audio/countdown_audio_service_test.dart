@@ -124,5 +124,14 @@ void main() {
               predicate<AssetSource>((s) => s.path == 'audio/bangLarge.wav'))))
           .called(1);
     });
+
+    test('updateRemainingSeconds with enabled: false stops active playback',
+        () {
+      service.updateRemainingSeconds(30, enabled: true);
+      expect(service.isPlaying, isTrue);
+
+      service.updateRemainingSeconds(29, enabled: false);
+      expect(service.isPlaying, isFalse);
+    });
   });
 }

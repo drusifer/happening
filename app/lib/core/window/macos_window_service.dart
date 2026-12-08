@@ -14,6 +14,13 @@ class MacOSWindowService extends WindowService {
   MacOSWindowService({
     required super.windowManager,
     required super.displayService,
+    super.commandTimeout,
+    super.executionTimeout,
+    super.observationTimeout,
+    super.observationPollInterval,
+    super.elapsed,
+    super.sleep,
+    super.dartFrameCount,
   }) : super(
           interactionStrategy:
               MacOsWindowInteractionStrategy(wm: windowManager),
@@ -24,8 +31,13 @@ class MacOSWindowService extends WindowService {
     // Defer show+focus until after the first rendered frame so that
     // Impeller's CAMetalLayer exists when makeKeyAndOrderFront fires.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await wm.show();
-      await wm.focus();
+      if (isDisposed) return;
+      await executeNativeStep(() async {
+        if (isDisposed) return;
+        await wm.show();
+        if (isDisposed) return;
+        await wm.focus();
+      });
     });
     return Future.value();
   }

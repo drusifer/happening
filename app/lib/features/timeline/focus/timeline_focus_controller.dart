@@ -15,6 +15,8 @@ class TimelineFocusController extends ChangeNotifier {
 
   final ValueNotifier<bool> isSentToBackNotifier = ValueNotifier(false);
   Timer? _restoreTimer;
+  bool _disposed = false;
+  int _zOrderGen = 0;
 
   bool get isSentToBack => isSentToBackNotifier.value;
 
@@ -23,18 +25,26 @@ class TimelineFocusController extends ChangeNotifier {
   }
 
   Future<void> setWindowMode(WindowMode mode) async {
+    if (_disposed) return;
     await _windowService.setWindowMode(mode);
   }
 
   Future<void> sendToBack() async {
+    if (_disposed) return;
+    final gen = ++_zOrderGen;
     _restoreTimer?.cancel();
-    _restoreTimer = Timer(restoreTimeout, () => unawaited(restoreToFront()));
+    _restoreTimer = Timer(restoreTimeout, () {
+      if (_disposed || _zOrderGen != gen) return;
+      unawaited(restoreToFront());
+    });
     isSentToBackNotifier.value = true;
     notifyListeners();
     await _windowService.sendToBack();
   }
 
   Future<void> restoreToFront() async {
+    if (_disposed) return;
+    ++_zOrderGen;
     _restoreTimer?.cancel();
     _restoreTimer = null;
     isSentToBackNotifier.value = false;
@@ -44,7 +54,11 @@ class TimelineFocusController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    ++_zOrderGen;
     _restoreTimer?.cancel();
+    _restoreTimer = null;
     isSentToBackNotifier.dispose();
     super.dispose();
   }

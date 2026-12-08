@@ -23,6 +23,13 @@ class LinuxWindowService extends WindowService {
     Duration? workAreaPollInterval,
     Duration? workAreaTimeout,
     super.displayPollInterval,
+    super.commandTimeout,
+    super.executionTimeout,
+    super.observationTimeout,
+    super.observationPollInterval,
+    super.elapsed,
+    super.sleep,
+    super.dartFrameCount,
   })  : _linuxDock = linuxDockWindowManager ?? LinuxDockWindowManager(),
         // Waits are disabled (single check) under `flutter test`, like
         // probeGeometryLater, unless a test opts in.
@@ -65,9 +72,13 @@ class LinuxWindowService extends WindowService {
   bool get refreshDisplaysOnMetrics => true;
 
   @override
-  Future<void> afterWindowShown(WindowMode mode) async {
-    if (mode == WindowMode.reserved) {
-      await _reserveLinuxStrut();
+  Future<void> afterWindowShown(WindowMode mode) =>
+      afterWindowShownWithInputs(captureExecutionInputs());
+
+  @override
+  Future<void> afterWindowShownWithInputs(WindowExecutionInputs inputs) async {
+    if (inputs.windowMode == WindowMode.reserved) {
+      await _reserveLinuxStrutWithInputs(inputs);
     }
   }
 
@@ -75,9 +86,14 @@ class LinuxWindowService extends WindowService {
   void onDispose() => unawaited(_linuxDock.undock());
 
   @override
-  Future<void> onWindowModeChanged(WindowMode mode) async {
+  Future<void> onWindowModeChanged(WindowMode mode) =>
+      onWindowModeChangedWithInputs(mode, captureExecutionInputs());
+
+  @override
+  Future<void> onWindowModeChangedWithInputs(
+      WindowMode mode, WindowExecutionInputs inputs) async {
     if (mode == WindowMode.reserved) {
-      await _reserveLinuxStrut();
+      await _reserveLinuxStrutWithInputs(inputs);
     } else {
       await _linuxDock.undock();
     }
@@ -87,12 +103,18 @@ class LinuxWindowService extends WindowService {
   /// `applyState` (reached via `reapplyCurrentState`) is the single place that
   /// docks/undocks, and it is state-aware (a hidden strip must stay undocked).
   @override
-  Future<void> onDisplayChangedExtra({required bool moved}) async {
+  Future<void> onDisplayChangedExtra({required bool moved}) =>
+      onDisplayChangedExtraWithInputs(
+          moved: moved, inputs: captureExecutionInputs());
+
+  @override
+  Future<void> onDisplayChangedExtraWithInputs(
+      {required bool moved, required WindowExecutionInputs inputs}) async {
     // Nothing to settle unless the window was actually moved.
-    if (!moved || windowMode != WindowMode.reserved) return;
-    final display = activeDisplay;
+    if (!moved || inputs.windowMode != WindowMode.reserved) return;
+    final display = inputs.activeDisplay;
     if (display == null) return;
-    await _awaitWindowAt(displayOriginFor(display));
+    await _awaitWindowAt(displayOriginForWithInputs(display, inputs));
   }
 
   /// Polls the window position until it is within 2 logical px of [target] on
@@ -100,8 +122,9 @@ class LinuxWindowService extends WindowService {
   /// timeout.
   Future<void> _awaitWindowAt(Offset target) async {
     final deadline = DateTime.now().add(positionSettleTimeout);
-    while (true) {
+    while (!isDisposed) {
       final pos = await wm.getPosition();
+      if (isDisposed) return;
       if ((pos.dx - target.dx).abs() <= 2 && (pos.dy - target.dy).abs() <= 2) {
         return;
       }
@@ -118,34 +141,68 @@ class LinuxWindowService extends WindowService {
   /// fresh reads. A single read taken mid-reconfiguration (panel not applied
   /// yet, or a stale/clipped work area) must never become the remembered top.
   @override
-  Future<DisplayInfo?> preparePlacement(DisplayInfo target) async {
-    if (windowMode != WindowMode.reserved) return target;
+  Future<DisplayInfo?> preparePlacement(DisplayInfo target) =>
+      preparePlacementWithInputs(target, captureExecutionInputs());
+
+  @override
+  Future<DisplayInfo?> preparePlacementWithInputs(
+      DisplayInfo target, WindowExecutionInputs inputs) async {
+    if (isDisposed) return null;
+    if (inputs.windowMode != WindowMode.reserved) return target;
     _measuring = true;
     try {
-      await _linuxDock.undock();
-      return await _measureCleanTop(target);
+      await executeNativeStep(_linuxDock.undock);
+      if (isDisposed) return null;
+      return await _measureCleanTopWithInputs(target, inputs);
     } finally {
       _measuring = false;
     }
   }
 
   @override
-  Future<Offset?> applyReservation(StripState state) async {
-    if (windowMode != WindowMode.reserved) return null;
+  Future<Offset?> applyReservation(StripState state) =>
+      applyReservationWithInputs(state, captureExecutionInputs());
+
+  @override
+  Future<Offset?> applyReservationWithInputs(
+      StripState state, WindowExecutionInputs inputs) async {
+    if (isDisposed || inputs.windowMode != WindowMode.reserved) return null;
     if (state.isShown) {
-      await _reserveLinuxStrut();
+      await _reserveLinuxStrutWithInputs(inputs);
     } else {
       await _linuxDock.undock();
     }
+    if (isDisposed) return null;
     // Always place the strip at the top we reserved from. The probe's work
     // area moves below the strip once our strut is active, so falling back to
     // it would walk the strip down the screen.
-    return Offset(activeDisplay?.workAreaOrigin.dx ?? 0, _baseTop());
+    return Offset(inputs.activeDisplay?.workAreaOrigin.dx ?? 0,
+        _baseTopForInputs(inputs));
   }
 
   @override
   Offset displayOriginFor(DisplayInfo d) =>
-      Offset(d.workAreaOrigin.dx, _baseTopFor(d));
+      displayOriginForWithInputs(d, captureExecutionInputs());
+
+  @override
+  Offset displayOriginForWithInputs(
+          DisplayInfo d, WindowExecutionInputs inputs) =>
+      Offset(d.workAreaOrigin.dx, _baseTopFor(d, dpr: inputs.dpr));
+
+  @override
+  Offset expectedOriginFor(
+    StripState state,
+    WindowExecutionInputs inputs,
+    Offset? reservedOrigin,
+  ) {
+    if (reservedOrigin != null) return reservedOrigin;
+    final display = inputs.activeDisplay;
+    if (display == null) return Offset.zero;
+    if (inputs.windowMode == WindowMode.reserved) {
+      return displayOriginForWithInputs(display, inputs);
+    }
+    return display.workAreaOrigin;
+  }
 
   // ── Internals ─────────────────────────────────────────────────────────────
 
@@ -160,15 +217,18 @@ class LinuxWindowService extends WindowService {
   /// they have persisted to the timeout. That makes a one-shot re-verification
   /// unnecessary: a re-check would have to release the strut again, which
   /// visibly reflows maximized windows.
-  Future<DisplayInfo?> _measureCleanTop(DisplayInfo target) async {
+  Future<DisplayInfo?> _measureCleanTopWithInputs(
+      DisplayInfo target, WindowExecutionInputs inputs) async {
     final deadline = DateTime.now().add(workAreaTimeout);
     DisplayInfo? previous;
     DisplayInfo? lastPlausible;
-    while (true) {
+    while (!isDisposed) {
       await Future<void>.delayed(workAreaPollInterval);
       if (isDisposed) return null;
       final read = await refreshActiveDisplay();
-      if (read == null || !read.isSameMonitorAs(target)) return null;
+      if (isDisposed || read == null || !read.isSameMonitorAs(target)) {
+        return null;
+      }
 
       if (_isPlausible(read)) {
         if (previous != null &&
@@ -176,7 +236,7 @@ class LinuxWindowService extends WindowService {
             previous.workAreaSize == read.workAreaSize &&
             !_isOwnStrutEcho(read) &&
             !_isBarePrimary(read)) {
-          return _accept(read, read.workAreaOrigin);
+          return _accept(read, read.workAreaOrigin, inputs);
         }
         previous = lastPlausible = read;
       } else {
@@ -184,14 +244,15 @@ class LinuxWindowService extends WindowService {
       }
       if (!DateTime.now().isBefore(deadline)) break;
     }
-    return _acceptOnTimeout(target, lastPlausible);
+    return _acceptOnTimeout(target, lastPlausible, inputs);
   }
 
-  DisplayInfo _acceptOnTimeout(DisplayInfo target, DisplayInfo? read) {
+  DisplayInfo _acceptOnTimeout(
+      DisplayInfo target, DisplayInfo? read, WindowExecutionInputs inputs) {
     final memo = _memo;
     final remembered = memo != null && _isMemoMonitor(target) ? memo : null;
     if (read != null && !(remembered != null && _isOwnStrutEcho(read))) {
-      return _accept(read, read.workAreaOrigin);
+      return _accept(read, read.workAreaOrigin, inputs);
     }
     _log.warning('no usable work-area read for ${target.id}; falling back');
     return _accept(
@@ -200,16 +261,18 @@ class LinuxWindowService extends WindowService {
         read?.workAreaOrigin.dx ?? target.monitorOrigin.dx,
         remembered?.baseTop ?? target.monitorOrigin.dy,
       ),
+      inputs,
     );
   }
 
   /// Remembers [origin] as the clean top of [d]'s monitor and returns [d]
   /// carrying it.
-  DisplayInfo _accept(DisplayInfo d, Offset origin) {
+  DisplayInfo _accept(
+      DisplayInfo d, Offset origin, WindowExecutionInputs inputs) {
     _log.fine('measured clean work-area origin $origin for ${d.id}');
     _memo = _StrutMemo(
       monitorX: d.monitorOrigin.dx,
-      strutPx: ((origin.dy + getCollapsedHeight()) * wm.getDevicePixelRatio())
+      strutPx: ((origin.dy + inputs.collapsedHeight) * wm.getDevicePixelRatio())
           .round(),
       baseTop: origin.dy,
     );
@@ -251,7 +314,7 @@ class LinuxWindowService extends WindowService {
   /// bottom, so a read at or above that line (within a couple of physical px of
   /// WM rounding) is our own strut — or stale — and is replaced by the
   /// remembered clean top. A taller read, or a different monitor, is clean.
-  double _baseTopFor(DisplayInfo d) {
+  double _baseTopFor(DisplayInfo d, {required double dpr}) {
     final top = d.workAreaOrigin.dy;
     final memo = _memo;
     if (memo != null && _isMemoMonitor(d) && top * dpr <= memo.strutPx + 2) {
@@ -260,24 +323,25 @@ class LinuxWindowService extends WindowService {
     return top;
   }
 
-  double _baseTop() {
-    final d = activeDisplay;
-    return d == null ? 0 : _baseTopFor(d);
+  double _baseTopForInputs(WindowExecutionInputs inputs) {
+    final d = inputs.activeDisplay;
+    return d == null ? 0 : _baseTopFor(d, dpr: inputs.dpr);
   }
 
-  Future<void> _reserveLinuxStrut() async {
+  Future<void> _reserveLinuxStrutWithInputs(
+      WindowExecutionInputs inputs) async {
     // A measurement needs the strut released; it docks when it is done.
     if (_measuring) return;
     // Struts are measured from the screen edge, so reserve down to the strip's
     // bottom edge, not just its height — otherwise a panel above the strip
     // leaves maximized windows overlapping it.
-    final baseTop = _baseTop();
-    final height = ((baseTop + getCollapsedHeight()) * dpr).round();
+    final baseTop = _baseTopForInputs(inputs);
+    final height = ((baseTop + inputs.collapsedHeight) * inputs.dpr).round();
     _log.fine('LinuxWindowService._reserveLinuxStrut: height=$height '
-        '(baseTop=$baseTop dpr=$dpr)');
+        '(baseTop=$baseTop dpr=${inputs.dpr})');
     await _linuxDock.dock(height: height);
     _memo = _StrutMemo(
-      monitorX: activeDisplay?.monitorOrigin.dx ?? 0,
+      monitorX: inputs.activeDisplay?.monitorOrigin.dx ?? 0,
       strutPx: height,
       baseTop: baseTop,
     );

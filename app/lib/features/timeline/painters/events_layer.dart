@@ -74,8 +74,7 @@ class EventsLayer implements TimelineLayer {
 
     for (final event in renderList) {
       if (event.id == excludeEventId) continue;
-      if (!layout.isVisible(event.startTime) &&
-          !layout.isVisible(event.endTime)) {
+      if (!layout.isEventVisible(event)) {
         continue;
       }
       _paintEvent(canvas, event, overlapRanks, size, top, blockHeight);

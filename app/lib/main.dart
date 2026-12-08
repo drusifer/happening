@@ -14,8 +14,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:happening/app.dart';
+import 'package:happening/core/app_metadata.dart';
 import 'package:happening/core/display/display_service.dart';
 import 'package:happening/core/display/screen_retriever_adapter.dart';
+import 'package:happening/core/logging/app_diagnostics.dart';
 import 'package:happening/core/settings/settings_service.dart';
 import 'package:happening/core/window/linux_window_service.dart';
 import 'package:happening/core/window/macos_window_service.dart';
@@ -34,6 +36,18 @@ void main() async {
   final home = Platform.environment['HOME'] ?? '';
   final dir = Directory('$home/.config/happening');
   _setupLogging(dir);
+  AppDiagnostics().start();
+  final previousFlutterError = FlutterError.onError;
+  FlutterError.onError = (details) {
+    _log.severe('Flutter error', details.exception, details.stack);
+    previousFlutterError?.call(details);
+  };
+  final dispatcher = WidgetsBinding.instance.platformDispatcher;
+  final previousPlatformError = dispatcher.onError;
+  dispatcher.onError = (error, stack) {
+    _log.severe('Uncaught platform error', error, stack);
+    return previousPlatformError?.call(error, stack) ?? false;
+  };
   _log.fine('Main entry point: WidgetsFlutterBinding initialized.');
 
   // 2. Load settings once at the root to determine initial UI state/size.
@@ -105,7 +119,6 @@ void _setupLogging(Directory dir) {
   File? logFile;
   if (!dir.existsSync()) dir.createSync(recursive: true);
   logFile = File('${dir.path}/debug.log');
-  Logger.root.info('--- APP STARTUP ---');
 
   Logger.root.onRecord.listen((r) {
     final tag = r.level >= Level.SEVERE
@@ -115,11 +128,15 @@ void _setupLogging(Directory dir) {
             : r.level >= Level.INFO
                 ? 'INF'
                 : 'DBG';
-    final line =
-        '[${r.time.toIso8601String()}] [$tag] [${r.loggerName}] ${r.message}';
+    final line = '[${r.time.toIso8601String()}] [$tag] [${r.loggerName}] '
+        '${r.message}'
+        '${r.error == null ? '' : '\n${r.error}'}'
+        '${r.stackTrace == null ? '' : '\n${r.stackTrace}'}';
     debugPrint(line);
     if (kDebugMode || r.level >= Level.INFO) {
       logFile?.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
     }
   });
+  _log.info('--- APP STARTUP version=$appVersion pid=$pid '
+      'release=$kReleaseMode ---');
 }

@@ -13,6 +13,7 @@ import 'package:googleapis/calendar/v3.dart' as gcal;
 import 'package:logging/logging.dart';
 
 import 'calendar_event.dart';
+import 'schedule_snapshot.dart';
 import 'video_link_extractor.dart';
 
 /// Metadata for a single Google Calendar.
@@ -36,7 +37,8 @@ class CalendarMeta {
 
 abstract class CalendarService {
   Future<List<CalendarMeta>> fetchCalendarList();
-  Future<List<CalendarEvent>> fetchEvents(String calendarId);
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+      {ScheduleCoverage? coverage});
   Future<List<CalendarEvent>> fetchTodayEvents();
 }
 
@@ -62,16 +64,14 @@ class GoogleCalendarService implements CalendarService {
   Future<List<CalendarEvent>> fetchTodayEvents() => fetchEvents('primary');
 
   @override
-  Future<List<CalendarEvent>> fetchEvents(String calendarId) async {
-    final now = DateTime.now();
-    // Fetch 48 hours starting from the beginning of today
-    final start = DateTime(now.year, now.month, now.day).toUtc();
-    final end = start.add(const Duration(days: 2));
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+      {ScheduleCoverage? coverage}) async {
+    final requested = coverage ?? ScheduleCoverage.forTime(DateTime.now());
 
     final response = await _api.events.list(
       calendarId,
-      timeMin: start,
-      timeMax: end,
+      timeMin: requested.start,
+      timeMax: requested.end,
       singleEvents: true,
       orderBy: 'startTime',
       eventTypes: ['default', 'focusTime', 'outOfOffice'],
@@ -90,8 +90,7 @@ class GoogleCalendarService implements CalendarService {
     } catch (_) {}
 
     final rawItems = response.items ?? const <gcal.Event>[];
-    final timedItems =
-        rawItems.where((e) => e.start?.dateTime != null).toList();
+    final timedItems = rawItems.where(_isIncludedTimedEvent).toList();
     _log.fine(
       '[CalendarFetch] fetched ${rawItems.length} raw items, '
       '${timedItems.length} timed items',
@@ -106,6 +105,27 @@ class GoogleCalendarService implements CalendarService {
             ))
         .toList();
   }
+
+  static bool _isIncludedTimedEvent(gcal.Event e) {
+    final start = e.start?.dateTime?.toLocal();
+    if (start == null) return false;
+    if (e.eventType == 'outOfOffice') return false;
+    final end = e.end?.dateTime?.toLocal();
+    if (end != null &&
+        end.isAfter(start) &&
+        _isLocalMidnight(start) &&
+        _isLocalMidnight(end)) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isLocalMidnight(DateTime t) =>
+      t.hour == 0 &&
+      t.minute == 0 &&
+      t.second == 0 &&
+      t.millisecond == 0 &&
+      t.microsecond == 0;
 
   /// Google Calendar event colorId → Flutter Color.
   /// Source: Google Calendar API v3 colors.get — "classic" palette.

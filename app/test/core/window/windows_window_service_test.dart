@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:happening/core/display/display_id.dart';
@@ -812,6 +814,57 @@ void main() {
           reason: 'hiding after a display re-apply must not fall back to the '
               'work-area origin our own (now-released) reservation had '
               'shrunk — it must stay at the last-known reserved origin');
+    });
+  });
+
+  group('Phase 8 — in-lane mode change & no reentrancy', () {
+    test(
+        'setWindowMode(reserved) while AppBar is already registered completes in-lane without deadlock or double mutator',
+        () async {
+      var activeMutators = 0;
+      var maxActiveMutators = 0;
+      Future<T> track<T>(Future<T> Function() body) async {
+        activeMutators++;
+        maxActiveMutators = math.max(maxActiveMutators, activeMutators);
+        try {
+          return await body();
+        } finally {
+          activeMutators--;
+        }
+      }
+
+      when(mockWM.setSize(any, animate: anyNamed('animate')))
+          .thenAnswer((i) => track(() async {
+                desktop.setSize(i.positionalArguments[0] as Size);
+              }));
+      when(mockWM.setPosition(any, animate: anyNamed('animate')))
+          .thenAnswer((i) => track(() async {
+                desktop.setPosition(i.positionalArguments[0] as Offset);
+              }));
+
+      final service = WindowsWindowService(
+        windowManager: mockWM,
+        displayService: displayService,
+        appBar: appBar,
+      );
+      addTearDown(service.dispose);
+      await service.initialize(
+        initialFontSizePx: kDefaultFontSizePx,
+        initialWindowMode: WindowMode.overlay,
+      );
+      // Simulate AppBar already registered when transitioning back to reserved.
+      appBar.register();
+      appBar.calls.clear();
+      maxActiveMutators = 0;
+
+      await service
+          .setWindowMode(WindowMode.reserved)
+          .timeout(const Duration(seconds: 2));
+
+      expect(maxActiveMutators, 1);
+      expect(
+          appBar.calls, containsAllInOrder(['dispose', 'register', 'reserve']));
+      expect(appBar.calls, contains('present'));
     });
   });
 }

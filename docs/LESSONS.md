@@ -677,3 +677,44 @@ ask Drew and write the answer down before touching the code.
 ### References
 - **Files:** `app/lib/core/window/interaction_strategy/base_window_interaction_strategy.dart`, `scripts/setup.sh`
 - **Decision:** DEC-011
+
+---
+
+## L-007: Advancing Dart frame counts or setter `Future`s never prove native pixels rendered
+**Sprint**: F-35 Reliability Foundations
+**Date**: 2026-12-05
+
+> **Tags:** #Linux #GTK #WindowManager #Observability #Reliability #Oracle
+
+### Context
+During the 2026-12-03 freeze incident and F-35 Phases 9–12, Flutter timers, pointer events, and Dart frame counters kept advancing (`>8,000` frames) and `WindowAdapter` setter `Future<void>`s completed immediately, yet the visible Linux window remained stuck at its old size (`3840x57` instead of `214x57.5`) because `GdkFrameClockIdle` had `freeze_count=1` and `cnativeapi` cached the last requested bounds instead of reading live OS state.
+
+### Observation and Cause
+Treating native setter completion or Dart `SchedulerBinding` frame counts as presentation truth conflates three separate facts: (1) Flutter engine scheduling, (2) async platform-channel dispatch, and (3) native compositor mapping/GTK frame-clock progress. A missing compositor `FRAME_DRAWN` ack, async WM geometry clamping, or cached adapter getters can all make Dart appear "applied" while the OS surface never changed or stopped drawing.
+
+### Rule
+**When executing native window transitions or evaluating display health, keep Dart command completion, live native geometry/surface readback, and GTK draw progression strictly separated:**
+1. Route all window mutations through one intent lane (`WindowService`) paired with `WindowObservationProbe` generation/surface-fenced polling, reporting `degraded` / `uncertain` (`isApplied == false`) whenever native presentation stalls even if Dart frame counters advance.
+2. Never allow mocked Dart unit tests or short headless runs to certify unattended OS sleep/wake reliability; require real-hardware soak telemetry (`AppDiagnostics` + GTK `HappeningDiagnostics`) before sign-off.
+
+### Evidence and Scope
+- **References:** `app/lib/core/window/window_result.dart`, `app/lib/core/window/window_service.dart`, `app/test/core/window/window_service_observation_test.dart`, `docs/sprints/F-35-reliability/NATIVE_FINDING.md`, `docs/FREEZE_DIAGNOSTICS.md`
+- **Applies when:** Changing `WindowService`, native adapters, visibility transitions, health monitors, or signing off desktop reliability stories.
+
+---
+
+## L-008: All-day `outOfOffice` uses `dateTime` and unpainted spanning events must never hit-test
+**Date**: 2026-12-07
+
+> **Tags:** #Calendar #Timeline #Hover #HitTesting
+
+### Context
+An all-day Google Calendar `outOfOffice` event did not render on the timeline strip, yet moving the pointer over empty gaps between timed meetings opened its `HoverDetailOverlay` card.
+
+### Observation and Cause
+1. Google Calendar API v3 encodes regular all-day events with `start.date` (`start.dateTime == null`), whereas `outOfOffice` events always populate `start.dateTime`/`end.dateTime` (local midnight to next midnight for all-day spans). Filtering only `e.start?.dateTime != null` let all-day `outOfOffice` events into the schedule.
+2. [`EventsLayer.paint`](../app/lib/features/timeline/painters/events_layer.dart) skipped events where neither endpoint fell inside `[windowStart, windowEnd]`, leaving a 24h `00:00–24:00` block unpainted on a 9h strip, while [`TimelineStrip._handleMouse`](../app/lib/features/timeline/timeline_strip.dart) and [`TimelineLayout.eventAtX`](../app/lib/features/timeline/timeline_layout.dart) still generated off-screen-wide hit bounds for every event.
+
+### Rule
+1. Exclude `eventType == 'outOfOffice'` and local-midnight-to-midnight full-day `dateTime` spans in `GoogleCalendarService.fetchEvents`.
+2. Share one visibility predicate ([`TimelineLayout.isEventVisible`](../app/lib/features/timeline/timeline_layout.dart)) across painting, semantics, hover bounds, and `eventAtX` so an unpainted event can never intercept pointer hover.

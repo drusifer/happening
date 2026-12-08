@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -837,6 +839,198 @@ void main() {
           fakeLinuxDock.calls,
           equals(['undock', 'dock', 'undock', 'dock', 'undock', 'dock']),
         );
+      });
+    });
+
+    group('Phase 8 — sole native mutation lane, startup & disposal fences', () {
+      test(
+          'serializes visibility, refresh, display, font, mode and z-order through max 1 active mutator',
+          () async {
+        final blockingWM = MockWindowManager();
+        var activeMutators = 0;
+        var maxActiveMutators = 0;
+        Completer<void>? gate;
+
+        Future<T> track<T>(Future<T> Function() body) async {
+          activeMutators++;
+          maxActiveMutators = math.max(maxActiveMutators, activeMutators);
+          try {
+            return await body();
+          } finally {
+            activeMutators--;
+          }
+        }
+
+        when(blockingWM.getDevicePixelRatio()).thenReturn(1.0);
+        when(blockingWM.configureInitialWindow(
+          size: anyNamed('size'),
+          backgroundColor: anyNamed('backgroundColor'),
+          alwaysOnTop: anyNamed('alwaysOnTop'),
+          skipTaskbar: anyNamed('skipTaskbar'),
+          hideTitleBar: anyNamed('hideTitleBar'),
+        )).thenAnswer((_) => track(() async {}));
+        when(blockingWM.setResizable(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setMinimumSize(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setMaximumSize(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setSize(any, animate: anyNamed('animate')))
+            .thenAnswer((_) => track(() async {
+                  await gate?.future;
+                }));
+        when(blockingWM.getSize()).thenAnswer((_) async => Size.zero);
+        when(blockingWM.getPosition()).thenAnswer((_) async => Offset.zero);
+        when(blockingWM.setPosition(any, animate: anyNamed('animate')))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setAlwaysOnTop(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setAlwaysOnBottom(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setHasShadow(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.setAsFrameless()).thenAnswer((_) => track(() async {}));
+        when(blockingWM.setBackgroundColor(any))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.show(inactive: anyNamed('inactive')))
+            .thenAnswer((_) => track(() async {}));
+        when(blockingWM.focus()).thenAnswer((_) => track(() async {
+              await gate?.future;
+            }));
+
+        final svc = WindowService(
+          windowManager: blockingWM,
+          displayService: displayService,
+        );
+        addTearDown(svc.dispose);
+        await svc.initialize(initialFontSizePx: kDefaultFontSizePx);
+        maxActiveMutators = 0;
+
+        gate = Completer<void>();
+        final fApply = svc.applyState(StripState.expandedShown);
+        await Future<void>.delayed(Duration.zero);
+
+        final fMode = svc.setWindowMode(WindowMode.overlay);
+        final fFont = svc.updateHeights(18.0);
+        final fBack = svc.sendToBack();
+        final fFocus = svc.focus();
+        final fReassert = svc.reassertAppBar();
+        svc.didChangeMetrics();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(maxActiveMutators, 1,
+            reason: 'all native mutations must serialize through one mutator');
+
+        final release = gate;
+        gate = null;
+        release.complete();
+        await Future.wait([fApply, fMode, fFont, fBack, fFocus, fReassert]);
+        expect(maxActiveMutators, 1);
+      });
+
+      test(
+          'startup initialize holds exclusive ownership before runtime submissions',
+          () async {
+        final initGate = Completer<void>();
+        final eventsLog = <String>[];
+        when(mockWM.configureInitialWindow(
+          size: anyNamed('size'),
+          backgroundColor: anyNamed('backgroundColor'),
+          alwaysOnTop: anyNamed('alwaysOnTop'),
+          skipTaskbar: anyNamed('skipTaskbar'),
+          hideTitleBar: anyNamed('hideTitleBar'),
+        )).thenAnswer((_) async {
+          eventsLog.add('init:start');
+          await initGate.future;
+          eventsLog.add('init:done');
+        });
+        when(mockWM.setSize(any, animate: anyNamed('animate')))
+            .thenAnswer((i) async {
+          eventsLog.add('setSize:${(i.positionalArguments[0] as Size).height}');
+        });
+        when(mockWM.focus()).thenAnswer((_) async {
+          eventsLog.add('focus');
+        });
+
+        final svc = WindowService(
+          windowManager: mockWM,
+          displayService: displayService,
+          interactionStrategy: fakeInteractionStrategy,
+        );
+        addTearDown(svc.dispose);
+
+        final initFuture = svc.initialize();
+        await Future<void>.delayed(Duration.zero);
+        expect(eventsLog, ['init:start']);
+
+        final applyFuture = svc.applyState(StripState.expandedShown);
+        final focusFuture = svc.focus();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(eventsLog, ['init:start'],
+            reason: 'runtime submissions must wait until startup completes');
+
+        initGate.complete();
+        await Future.wait([initFuture, applyFuture, focusFuture]);
+        expect(eventsLog.indexOf('init:done'),
+            lessThan(eventsLog.lastIndexOf('focus')));
+      });
+
+      test('dispose fences queued and subsequent native mutations', () async {
+        final setSizeGate = Completer<void>();
+        var sendToBackRan = false;
+        when(mockWM.setSize(any, animate: anyNamed('animate')))
+            .thenAnswer((_) async {
+          await setSizeGate.future;
+        });
+        when(mockWM.setAlwaysOnBottom(any)).thenAnswer((_) async {
+          sendToBackRan = true;
+        });
+
+        final svc = WindowService(
+          windowManager: mockWM,
+          displayService: displayService,
+        );
+        setSizeGate.complete();
+        await svc.initialize();
+
+        final stuckGate = Completer<void>();
+        when(mockWM.setSize(any, animate: anyNamed('animate')))
+            .thenAnswer((_) => stuckGate.future);
+        final inFlight = svc.applyState(StripState.expandedShown);
+        await Future<void>.delayed(Duration.zero);
+
+        final queuedBack = svc.sendToBack();
+        svc.dispose();
+        stuckGate.complete();
+        await Future.wait([inFlight, queuedBack]);
+        await svc.applyState(StripState.hidden);
+
+        expect(sendToBackRan, isFalse,
+            reason: 'queued native work must not run after dispose');
+      });
+
+      test(
+          'standalone WindowService reapplies tracked StripState on reassert/display without reapplyHandler',
+          () async {
+        final svc = WindowService(
+          windowManager: mockWM,
+          displayService: displayService,
+        );
+        addTearDown(svc.dispose);
+        await svc.initialize(initialFontSizePx: kDefaultFontSizePx);
+        await svc.hideStrip();
+
+        probe.setDisplays([_display('0', width: 1280)]);
+        clearInteractions(mockWM);
+        await svc.reassertAppBar();
+
+        verify(mockWM.setSize(
+          Size(svc.getMiniWidth(kDefaultFontSizePx), svc.getCollapsedHeight()),
+          animate: anyNamed('animate'),
+        )).called(1);
       });
     });
   });

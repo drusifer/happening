@@ -22,8 +22,9 @@ import 'core/window/window_service.dart';
 import 'features/auth/auth_service.dart';
 import 'features/auth/token_store.dart';
 import 'features/calendar/calendar_controller.dart';
-import 'features/calendar/calendar_event.dart';
+import 'features/calendar/calendar_fetch_budget.dart';
 import 'features/calendar/calendar_service.dart';
+import 'features/calendar/schedule_snapshot.dart';
 import 'features/timeline/timeline_strip.dart';
 
 // ---------------------------------------------------------------------------
@@ -77,6 +78,8 @@ class _HappeningAppState extends State<HappeningApp> {
   late final ClockService _clock;
   late final AuthService _auth;
   CalendarController? _calendar;
+  final _calendarFetchBudget = CalendarFetchBudget();
+  Object _accountEpoch = Object();
 
   _AuthState _authState = _AuthState.loading;
   String? _fatalErrorMessage;
@@ -93,6 +96,7 @@ class _HappeningAppState extends State<HappeningApp> {
 
   @override
   void dispose() {
+    _accountEpoch = Object();
     _calendar?.dispose();
     super.dispose();
   }
@@ -100,6 +104,7 @@ class _HappeningAppState extends State<HappeningApp> {
   // ── Initialization ───────────────────────────────────────────────────────
 
   Future<void> _initServices() async {
+    final epoch = _accountEpoch;
     _log.fine('HappeningApp._initServices starting...');
     try {
       if (widget.authServiceOverride != null) {
@@ -107,6 +112,7 @@ class _HappeningAppState extends State<HappeningApp> {
       } else {
         final tokenStore = FlutterSecureTokenStore();
         if (!await _verifySecureStorage(tokenStore)) return;
+        if (!mounted || !identical(epoch, _accountEpoch)) return;
         _log.fine('Secure storage verified.');
         _auth = GoogleAuthService(
           clientId: ClientId(_kGoogleClientId, ''),
@@ -117,15 +123,20 @@ class _HappeningAppState extends State<HappeningApp> {
 
       _log.fine('AuthService initialized. Attempting restore...');
       if (await _auth.tryRestore()) {
+        if (!mounted || !identical(epoch, _accountEpoch)) return;
         _log.fine('Auth restored successfully.');
         await _startCalendar();
       } else {
         _log.fine('Auth restore failed. Moving to unauthenticated state.');
-        if (mounted) setState(() => _authState = _AuthState.unauthenticated);
+        if (mounted && identical(epoch, _accountEpoch)) {
+          setState(() => _authState = _AuthState.unauthenticated);
+        }
       }
     } catch (e) {
       _log.fine('Service initialization FAILED: $e');
-      if (mounted) setState(() => _authState = _AuthState.unauthenticated);
+      if (mounted && identical(epoch, _accountEpoch)) {
+        setState(() => _authState = _AuthState.unauthenticated);
+      }
     }
   }
 
@@ -152,15 +163,19 @@ class _HappeningAppState extends State<HappeningApp> {
   // ── Actions ──────────────────────────────────────────────────────────────
 
   Future<void> _signIn() async {
+    final epoch = _accountEpoch;
     if (mounted) setState(() => _isSigningIn = true);
     try {
       if (await _auth.signIn()) {
+        if (!mounted || !identical(epoch, _accountEpoch)) return;
         await _startCalendar();
       }
     } catch (e) {
       _log.fine('Sign-in error: $e');
     } finally {
-      if (mounted) setState(() => _isSigningIn = false);
+      if (mounted && identical(epoch, _accountEpoch)) {
+        setState(() => _isSigningIn = false);
+      }
     }
   }
 
@@ -170,12 +185,15 @@ class _HappeningAppState extends State<HappeningApp> {
   }
 
   Future<void> _startCalendar() async {
+    if (!mounted) return;
     _log.fine('HappeningApp._startCalendar called.');
     if (widget.calendarControllerOverride == null) {
       _calendar?.dispose();
       _calendar = CalendarController(
         GoogleCalendarService(gcal.CalendarApi(_auth.client!)),
         settingsService: widget.settingsService,
+        fetchBudget: _calendarFetchBudget,
+        accountEpoch: _accountEpoch,
       );
     } else {
       _calendar = widget.calendarControllerOverride;
@@ -192,14 +210,21 @@ class _HappeningAppState extends State<HappeningApp> {
   }
 
   Future<void> _signOut() async {
-    await _auth.signOut();
+    // Retire publication and the visible account before transport cleanup awaits.
+    _accountEpoch = Object();
     _calendar?.dispose();
     _calendar = null;
+    if (mounted) {
+      setState(() {
+        _authState = _AuthState.unauthenticated;
+        _isSigningIn = false;
+      });
+    }
     // Clear persisted calendar selections so they don't bleed into the next account.
     final s = widget.settingsService.current;
     widget.settingsService
         .update(s.copyWith(selectedCalendarIds: const <String>[]));
-    if (mounted) setState(() => _authState = _AuthState.unauthenticated);
+    await _auth.signOut();
   }
 
   // ── Build ────────────────────────────────────────────────────────────────
@@ -250,7 +275,6 @@ class _HappeningAppState extends State<HappeningApp> {
                   fontSize: settings.fontSizePx,
                 ),
               _AuthState.unauthenticated => TimelineStrip(
-                  events: const [],
                   clockService: _clock,
                   settingsService: widget.settingsService,
                   windowService: widget.windowService,
@@ -260,19 +284,19 @@ class _HappeningAppState extends State<HappeningApp> {
                   onCancelSignIn: _isSigningIn ? _cancelSignIn : null,
                   enableAnimations: widget.enableAnimations,
                 ),
-              _AuthState.authenticated => StreamBuilder<List<CalendarEvent>>(
-                  stream: _calendar!.events,
-                  initialData: _calendar!.lastEvents,
+              _AuthState.authenticated => StreamBuilder<ScheduleSnapshot>(
+                  key: ValueKey(_calendar!.accountEpoch),
+                  stream: _calendar!.snapshots,
+                  initialData: _calendar!.snapshot,
                   builder: (context, eventSnapshot) {
                     // [DBG] Trace StreamBuilder state to diagnose stuck-Fetching.
                     _log.fine(
                         'app StreamBuilder: state=${eventSnapshot.connectionState} '
                         'hasData=${eventSnapshot.hasData} '
-                        'dataLen=${eventSnapshot.data?.length} '
-                        'lastEvents=${_calendar?.lastEvents?.length}');
+                        'revision=${eventSnapshot.data?.revision} '
+                        'dataLen=${eventSnapshot.data?.events.length}');
                     return TimelineStrip(
-                      events: eventSnapshot.data ?? const [],
-                      isLoading: eventSnapshot.data == null,
+                      snapshot: eventSnapshot.data!,
                       clockService: _clock,
                       calendarController: _calendar!,
                       settingsService: widget.settingsService,

@@ -1,68 +1,133 @@
-# Task Board — Countdown Swing Sprint (F-33)
-**Updated**: 2026-10-02 | **Owner**: @Neo | **QA**: @Trin | **Arch**: @Morpheus | **UX**: @Smith
-**Tier**: 2 (fast-track) | Previous board: `docs/sprints/F-32/F32_TASK_BOARD_FINAL.md`
+# F-35 Task Board: Trustworthy timeline foundations
 
----
+* **Goal:** Correct request/calendar failure behavior, then separate visibility and native ownership through verified small changes. Gather honest local presentation evidence before any dependable-use decision.
+* **Tier:** 1 — major, cross-boundary reliability work.
+* **Branch:** Existing `main` working tree; [SDLC §6](docs/SDLC.md#6-change-workflow-and-ownership). Preserve others' changes and observed PID237798. No commit, push, merge, tag, install, deploy or version bump.
+* **Status:** Phases 1–12 & Stage 3 Local closeout (`C.1–C.6`) complete (16/16 local execution tasks recorded; [PM_CLOSEOUT_REVIEW.md](docs/sprints/F-35-reliability/PM_CLOSEOUT_REVIEW.md) keeps dependable unattended-use & release sign-off **`PENDING`** user-scheduled hardware sleep/wake & 48h soak per `F35-06 AC6`).
+* **Previous work:** Unfinished F-33 board preserved verbatim at [F33_TASK_BOARD_PRESERVED_2026-12-03.md](docs/sprints/F-33/F33_TASK_BOARD_PRESERVED_2026-12-03.md); no F-33 completion implied.
 
-## Sprint Goal
-In the final 10s before a meeting starts, the big shaking countdown swings fast
-edge-to-edge across the full strip; stops at T=0; mouse-over snaps it back to its
-regular position; OS reduce-motion disables it.
+## Stage 0: Planning gates
 
-## Source Artifacts
-- Stories & Architecture: `docs/sprints/F-33/F33_COUNTDOWN_SWING_STORIES_ARCH.md`
-- Smith Gate Review: `docs/sprints/F-33/F33_SMITH_GATE_2026-10-02.md`
+- [x] **0.1 · L1 · Mouse:** Confirm existing [SDLC](docs/SDLC.md) and actual Make targets. Verification: inspect SDLC §§3,5,6,10 and Makefile; no build-env change/new target planned, so no Tank Phase 0.
+- [x] Smith [Gate 1](docs/sprints/F-35-reliability/STORY_GATE.md) APPROVE, Smith [Gate 2](docs/sprints/F-35-reliability/ARCHITECTURE_GATE.md) APPROVE, Switch [design gate](docs/sprints/F-35-reliability/SECURITY_DESIGN_GATE.md) No blocking findings.
+- [x] Morpheus `*lead review task.md`: [PLAN_GATE.md](docs/sprints/F-35-reliability/PLAN_GATE.md) APPROVE, all six PLAN dimensions PASS; Phase 1 only may open.
 
----
+Scope/trace: [stories F35-01–06](docs/sprints/F-35-reliability/USER_STORIES.md), [architecture A–F and contracts](docs/sprints/F-35-reliability/ARCHITECTURE.md), [DOMAIN](docs/DOMAIN.md), [baseline triage](docs/sprints/F-35-reliability/BASELINE_TRIAGE.md). This board owns execution ordering; those artifacts own requirements.
 
-## Phase Board
+## Execution rules
 
-| Phase | Status | Tasks | Owner |
-|-------|--------|-------|-------|
-| A — Pure swing logic | ⏳ TODO | F33-A1 | Neo + Trin |
-| B — Strip integration | ⏳ TODO | F33-B1, F33-B2 | Neo + Trin |
-| C — UAT | ⏳ TODO | F33-C1 | Trin + Smith |
+L1 = one bounded known deliverable; L2 = several connected steps in one area; L3 = cross-component/interface work or meaningful uncertainty; L4 = broad systemic migration/high-impact uncertainty. Use the lowest fitting level, split separable work, and replan with Morpheus if a task grows beyond its stated boundary. No current task needs an unsplit L4 increment.
 
----
+Each phase has 1–3 counted executable tasks below. Its separate gate chain is **Trin `*qa verify phase-N` → Switch `*sec review phase-N` → Morpheus `*lead review phase-N`**, in that order, with saved states and evidence in CHAT. Gate actions are L2 focused reviews; a cross-boundary unresolved finding stops the phase for replanning. Switch posts `security gate (phase N): No blocking findings` or a blocking finding, including a scoped quick pass when applicable. Rely on authorized automatic Gitleaks precommit per SDLC; no redundant scans/credential search. Morpheus approves before the next phase.
 
-## Phase A — Pure swing logic
-**Gate**: unit tests green, analyzer clean.
+Mouse posts `bobp chat "<phase goal>" --persona Mouse --cmd "phase N"` only when opening that phase. Commands run serially through `bobp make`; reuse current unchanged-code evidence rather than rerun it. For every coding phase, focused checks below precede full `bobp make test` and `bobp make lint` at its verification gate; record legitimate skips by platform/reason. Both pure moves additionally require full green test/lint immediately before extraction and after it, with existing assertions unchanged. Failure is a named fix, never a parity waiver. Two failed rounds stop for Oracle/user escalation under the anti-loop rule.
 
-### F33-A1: `CountdownSwing` (TDD)  ⏳ TODO
-- **Goal**: new `app/lib/features/timeline/countdown_swing.dart` with
-  `threshold` (10s), `sweep` (700ms), `isActive(...)` (AC-1, AC-7, AC-9 inputs)
-  and `alignmentX(t) = -cos(πt)`.
-- **Tests**: `app/test/features/timeline/countdown_swing_test.dart` — truth table
-  per condition; boundaries 11s off / 10s on / 0s off; alignmentX at 0, 0.5, 1.
+File ownership is sequential: paths below are relative to `app/`; Neo owns the named production/test changes, preserving prior incident edits. Trin verifies independently, Smith owns visual/usability verdicts, Switch security, Morpheus architecture. No parallel edits to shared strip/service files.
 
----
+### Phase 1 — A: Deliberate baseline repair · `*fix`
 
-## Phase B — Strip integration
-**Gate**: widget tests green, full suite no new failures, analyzer clean.
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE1_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE1_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE1_LEAD.md). Focused 2 PASS, full 624 PASS / 5 macOS OAuth skips / 0 FAIL, lint PASS; [Smith approved exactly both references](docs/sprints/F-35-reliability/BASELINE_VISUAL_GATE.md).
 
-### F33-B1: Animation driver + pointer tracking  ⏳ TODO
-- **Goal**: `TickerProviderStateMixin`; `_swingAnim` (700ms, `repeat(reverse: true)`);
-  `_updateSwing(active)`; `_isPointerInWindow` set at the top of `_handleMouse`
-  (before early returns), cleared on exit; same-frame stop on enter (AC-7);
-  dispose controller.
-  **Rule**: never start/stop `_swingAnim` synchronously inside a build/builder —
-  pick the layout branch from `CountdownSwing.isActive`, defer controller calls
-  via `addPostFrameCallback` (see arch §2.2).
-- **Files**: `app/lib/features/timeline/timeline_strip.dart`
+- [x] **1.1 · L2 · Neo:** Stabilize fixtures/cleanup and semantic preconditions in `test/goldens/timeline_strip_golden_test.dart`; preserve both failing cases and product styling. Assert mini show control/countdown remaining 38 min; hover event identity and bounded geometry; record SDK/font/locale/DPR. **Trace:** F35-01 AC3–5, A. **Verify:** `bobp make test FILE=test/goldens/timeline_strip_golden_test.dart`; inspect failure/master PNGs.
+- [x] **1.2 · L2 · Neo:** Resolve remaining demonstrated baseline defect or only justified text-reference corrections in that test's two selected PNGs; obtain Smith's explicit image review. No blanket regeneration/tolerance increase/removal. **Trace:** F35-01 AC3–4, triage. **Verify:** inspect exactly both diffs and rationale; `bobp make test FILE=test/goldens/timeline_strip_golden_test.dart`, then `bobp make test` and `bobp make lint`, with skips recorded. Any unresolved failure blocks extraction.
 
-### F33-B2: Swing layout  ⏳ TODO
-- **Goal**: in `_buildCountdownPositioned`, when active use full-width
-  `Positioned` → `RepaintBoundary` → `AnimatedBuilder` → `Align(Alignment(x,0))`
-  and pass the same alignment to `_CountdownContentSpec.alignment` (AC-2).
-  Inactive path unchanged. Mini/hidden path untouched.
-- **Tests** (`timeline_strip_test.dart`, `enableAnimations: true`): swing at 8s
-  reaches both edges; none at 15s; none for meeting-end countdown; pointer enter
-  snaps back / exit resumes; stops at 0; none with `disableAnimations: true`;
-  tap-to-mute still works while swinging (AC-6).
+### Phase 2 — B: Truthful request settlement · `*fix`
 
----
+**Status:** Complete — [Trin QA PASS, six ACs](docs/sprints/F-35-reliability/PHASE2_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE2_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE2_LEAD.md). Full 648 PASS / 5 macOS OAuth skips / 0 FAIL, lint PASS with new nonfatal `AsyncGate.send` complexity 25 note; [repair evidence](docs/sprints/F-35-reliability/REQUEST_SETTLEMENT_REPAIR.md). Native method bodies/routing remain later scope.
 
-## Phase C — UAT
-### F33-C1: Manual UAT on macOS  ⏳ TODO
-- Trin: run app with a meeting ~30s out; verify AC-1..AC-9.
-- Smith: `*user test` — legibility of 3× glyph over event labels; hover feel.
+- [x] **2.1 · L2 · Neo:** Add focused failing characterization for retries, matching active/pending joiners, forced reapply, supersession, disposal and late timeout completion. **Ownership:** `test/core/window/async_gate_test.dart`, `strip_controller_test.dart`. **Trace:** F35-02 AC1–6, B. **Verify:** `bobp make test FILE=test/core/window/async_gate_test.dart` and `bobp make test FILE=test/core/window/strip_controller_test.dart`; capture expected reproduction.
+- [x] **2.2 · L3 · Neo:** Implement typed results/commit fencing/raw-handler quarantine; atomically migrate sole consumer and result-aware callers without a success-converting wrapper. **Ownership:** `lib/core/window/async_gate.dart`, `strip_controller.dart`, adjacent result value; result plumbing only in `features/timeline/timeline_strip.dart`, `focus/timeline_focus_controller.dart`, and `lib/core/window/window_service.dart`'s `reapplyHandler` typed signature/result propagation; matching tests. **Trace:** F35-02, B, architecture §5; Morpheus Phase2 scope clarification. **Verify:** same two focused commands plus `bobp make test FILE=test/features/timeline/timeline_strip_hide_test.dart` and `bobp make test FILE=test/features/timeline/timeline_focus_controller_test.dart`. Confirm 20s caller settlement, same-value retry and no overlapping raw handlers after timeout. No native method body/routing changes.
+
+### Phase 3 — C1: Last-good snapshots and bounded refresh · `*fix`
+
+**Status:** Complete — [Trin QA PASS, 11 checks](docs/sprints/F-35-reliability/PHASE3_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE3_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE3_LEAD.md). Calendar 89 / app 6 PASS, full 667 PASS / 5 macOS OAuth skips / 0 FAIL, lint PASS with no new calendar warnings; [repair evidence](docs/sprints/F-35-reliability/CALENDAR_SNAPSHOT_REPAIR.md). Full snapshot-consumer/freshness UI remains Phase4.
+
+- [x] **3.1 · L3 · Neo:** Implement immutable scoped per-source last-good snapshots, atomic revision and eligible attempt publication; successful-empty differs from failure. Clear retired account/removed-selection data; preserve existing event order/equality. **Ownership:** `lib/features/calendar/calendar_controller.dart`, new `schedule_snapshot.dart`, provider outcome translation in `calendar_service.dart`, matching calendar tests; approved minimal `lib/app.dart` retirement/mounted/account-key plumbing and matching UI test fake signature migration only. **Trace:** F35-03 AC1–3,5–7, C; Morpheus Phase3 boundary approval. **Verify:** `bobp make test FILE=test/features/calendar/calendar_controller_test.dart` and `bobp make test FILE=test/features/calendar/calendar_service_regression_test.dart`; cover same-generation older attempt, coverage, sign-out/replacement and partial/all failure; `bobp make test FILE=test/features/timeline/app_integration_test.dart` for minimal account-lifecycle plumbing.
+- [x] **3.2 · L3 · Neo:** Add injected 15s expiry, bounded refresh-cycle settlement within 16s and session-owned raw-work cap accounting (two/source, eight/session including retired controllers). Release logical slot, reject over-cap work explicitly, rotate admission without reordering events; never close shared OAuth client. **Ownership:** same calendar files/tests, minimal adjacent session-budget value and `lib/app.dart` lifetime-budget/account-epoch injection only. **Trace:** F35-03 AC5–7, reviewed security design. **Verify:** `bobp make test FILE=test/features/calendar/calendar_controller_test.dart`; deterministic hung/late/disposed/retired-owner/capacity fixtures prove other sources/later attempts progress within budget. Cap feasibility preflight precedes implementation.
+
+### Phase 4 — C2: Snapshot consumer, mini fit, calendar-only refresh & send-to-back reset · `*impl`
+
+**Status:** Complete — [Smith Visual Gate APPROVE](docs/sprints/F-35-reliability/PHASE4_VISUAL_GATE.md) (`hover_card_alignment.png` preserved unmodified; `timeline_strip_mini_widget.png` updated), [Trin QA PASS](docs/sprints/F-35-reliability/PHASE4_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE4_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE4_LEAD.md). Full **686 PASS / 5 macOS OAuth skips / 0 FAIL** (`build/f35-phase4/full-test.out`), lint PASS (`build/f35-phase4/lint.out`; 3 pre-existing complexity warnings). Images in `build/f35-phase4/`.
+
+**Revised 2026-12-04 user direction (superseding earlier freshness status/details draft):** Drop calendar freshness status/details view (`calendar_freshness.dart` and `StripController.intentRevision` removed); make full-strip and mini-strip `Icons.refresh` strictly calendar-only (`calendarController?.refresh()`, pointer + keyboard, independent of placement/hover/settings/mute); move collapsed UX reset (`_resetToFreshCollapsedState()` + `_stripController.refreshPlacement()`) behind every Send-to-Back (`Icons.flip_to_back`) click via `_toggleSendToBack()` (with `_togglingSendToBack` guard; 10s auto-restore isolated); preserve `ScheduleSnapshot` consumption, transitional nullable-list bridge removal, `nowIndicatorX` `0.35` clamp (`S4-31`), and 2-control mini countdown fit (`kMiniFixedAllocation = 102`, urgency capped to padded + `±2px` shake envelope, never below `1.0`).
+
+- [x] **4.1 · L3 · Neo:** Migrate app/strip consumers to `ScheduleSnapshot`, remove transitional nullable-list bridge in `calendar_controller.dart`, drop freshness status/details UI (`calendar_freshness.dart` / `intentRevision`), keep full/mini `Icons.refresh` strictly calendar-only, attach collapsed UX reset + placement refresh to `_toggleSendToBack()`, and implement 2-control mini countdown footprint/urgency fit (`mini_countdown_fit.dart`, `WindowService.setMiniFootprint`, `StripController.updateMiniFootprint`). **Ownership:** `lib/app.dart`, `lib/features/timeline/timeline_strip.dart`, `lib/features/timeline/mini_countdown_fit.dart`, `lib/features/calendar/calendar_controller.dart`, `lib/core/window/strip_controller.dart`, `lib/core/window/window_service.dart`, and matching tests/goldens. **Trace:** F35-03 AC7, C, 2026-12-04 user direction, [PHASE4_VISUAL_GATE.md](docs/sprints/F-35-reliability/PHASE4_VISUAL_GATE.md). **Verify:** `strip_controller_test.dart` (28), `mini_fit_test.dart` (10), `timeline_strip_test.dart` (33), `timeline_strip_hide_test.dart` (12), `app_integration_test.dart` (7), `timeline_strip_golden_test.dart` (2 strict), full `bobp make test` (686/5/0), `bobp make lint` (PASS).
+
+### Phase 5 — D1: Characterize, then move visibility orchestration · `*refactor`
+
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE5_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE5_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE5_LEAD.md) (`LOOP_REFACTOR` all **S**). Pre-move **694 PASS / 5 macOS OAuth skips / 0 FAIL**, lint PASS (`build/f35-phase5/pre-{test,lint}.out`); post-move **697 PASS / 5 macOS OAuth skips / 0 FAIL**, lint PASS (`build/f35-phase5/post-{test,lint}.out`; 0 new complexity warnings, zero preexisting/5.1 assertions changed).
+
+- [x] **5.1 · L2 · Neo:** Characterize exact collapse→fade→mini resize and content preparation→native show→fade→z-order sequence, 300ms animation, 250ms hover grace, mini selection/settings/focus and audio/mute behavior. **Ownership:** existing strip/hide/focus/controller tests, audio regression tests only as needed. **Trace:** F35-04 AC2, D. **Verify:** `bobp make test FILE=test/features/timeline/timeline_strip_hide_test.dart` (16), `bobp make test FILE=test/features/timeline/timeline_focus_controller_test.dart` (8), `bobp make test FILE=test/core/audio/countdown_audio_service_test.dart` (13), `strip_controller_test.dart` (29 pre-move), `timeline_strip_test.dart` (34); pre-move full `694/5/0` + lint PASS.
+- [x] **5.2 · L3 · Neo:** After green preflight, purely move existing orchestration into coordinator plus small view animation port; retain current semantics and native ordering. Resolve port details against characterization; do not include authority/cancellation failure corrections. **Ownership:** `lib/core/window/strip_controller.dart`, `lib/features/timeline/timeline_strip.dart`, `lib/core/window/strip_visibility_port.dart` and matching tests. **Trace:** F35-04 AC1–2, D. **Verify:** `bobp make test FILE=test/core/window/strip_controller_test.dart` (32), `bobp make test FILE=test/features/timeline/timeline_strip_hide_test.dart` (16), `timeline_strip_test.dart` (34); post-move full `697/5/0` + lint PASS with unchanged existing/5.1 assertions.
+
+### Phase 6 — D2: Authoritative intent and animation cancellation · `*fix`
+
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE6_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE6_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE6_LEAD.md) (`LOOP_FIX` `REPRO=S DIAG=S SURG=S NOSIDE=S GUARD=A`). Step 0 RED (`build/f35-phase6/red-phase6.out`: `strip_controller` `+32 -6`, `hide` `+18 -1`); focused `43/20/34 PASS`, full **712 PASS / 5 macOS OAuth skips / 0 FAIL** (`build/f35-phase6/full-test.out`), lint PASS (`build/f35-phase6/lint.out`; 0 new complexity warnings, `122/0` formatted).
+
+- [x] **6.1 · L3 · Neo:** Make coordinator the sole logical visibility owner; subordinate view progress, remove independent hidden truth, fence each await by generation, bound animation at 1s and settle cancellation/disposal. Failed observation retains previous confirmation and retryable desired intent. **Ownership:** Phase5 files/tests plus strip test. **Trace:** F35-04 AC1,3–5, D. **Verify:** `bobp make test FILE=test/core/window/strip_controller_test.dart` (43), `bobp make test FILE=test/features/timeline/timeline_strip_hide_test.dart` (20), `bobp make test FILE=test/features/timeline/timeline_strip_test.dart` (34); rapid reversals/refresh, hidden incidental expansion, cancel/dispose and native no-op outcomes; full `712/5/0` + lint PASS.
+
+### Phase 7 — E1: Pure native helper/input move · `*refactor`
+
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE7_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE7_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE7_LEAD.md) (`LOOP_REFACTOR` all **S**). Pre-move `192/0` window, `712/5/0` full, lint PASS (`build/f35-phase7/pre-*.out`); post-move `192/0` window, `712/5/0` full, lint PASS (`build/f35-phase7/post-*.out`; 0 new complexity warnings, `122/0` formatted, zero test edits).
+
+- [x] **7.1 · L3 · Neo:** After green preflight, move native helper bodies and explicit inputs under the executor seam without changing call order/routing/effects. Preserve decoration behavior and Linux clean-top identity/settle, reserve-before-size, hidden-no-reservation, resizable and Windows min/max/present-pin. **Ownership:** `lib/core/window/window_service.dart`, existing platform subclasses/strategies and matching `test/core/window/` tests; no new execution policy. **Trace:** F35-05 AC2, E; DEC-009/012 invariants. **Verify:** `bobp make test FILE=test/core/window`; full pre/post test+lint with existing assertions unchanged. If parity fails, split a named defect rather than widen this move.
+
+### Phase 8 — E2: Sole native mutation lane · `*fix`
+
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE8_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE8_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE8_LEAD.md) (`LOOP_FIX` all **S**). Step 0 RED (`build/f35-phase8/red-window.out`: `192/6 FAIL`, `red-focus.out`: `9/1 FAIL`); post-final-edit focused `198/0` window & `10/0` focus, full **720 PASS / 5 macOS OAuth skips / 0 FAIL** (`full-test.out`), lint PASS (`lint.out`; 0 analyzer issues, `123/0` formatted, nonfatal `WindowService._onDisplayChangedInner` complexity 21 note).
+
+- [x] **8.1 · L3 · Neo:** Route visibility/refresh/display/font/mode/z-order preparation and mutations through one intent/executor; remove reverse reapply and separate placement lane. Replace reentrant Windows mode callbacks with in-lane helpers; startup exclusive ownership and disposal fences. **Ownership:** `lib/core/window/window_service.dart`, platform subclasses/strategies, `strip_controller.dart`, `lib/features/timeline/focus/timeline_focus_controller.dart`, matching window/focus tests. **Trace:** F35-05 AC1–2, E. **Verify:** `bobp make test FILE=test/core/window`, `bobp make test FILE=test/features/timeline/timeline_focus_controller_test.dart`; assert maximum one mutator, reentrant mode/refresh completion, metrics during undock cannot dock, and clock/calendar paths do not await the lane.
+
+### Phase 9 — E3: Observation, deadlines and effect dedup · `*fix`
+
+**Status:** Complete — [Trin QA PASS](docs/sprints/F-35-reliability/PHASE9_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE9_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE9_LEAD.md) (`LOOP_FIX` all **S**). Step 0 RED (`build/f35-phase9/red-window.out`: `199 PASS / 2 FAIL`); post-final-edit `208/0` window (`post-window.out`), `20/0` hide, full **730 PASS / 5 macOS OAuth skips / 0 FAIL** (`full-test.out`), lint PASS (`lint.out`; 0 analyzer issues, 0 unused files, `125/0` formatted, 0 new complexity warnings).
+
+- [x] **9.1 · L3 · Neo:** Preflight adapter getter provenance, units/DPR, expected origins and surface identity; implement independent command/geometry/presentation evidence, generation-fenced readback, effect-key dedup and forced refresh. Apply injected native command 5s/whole execution 15s/observation 2s at 50ms polling, ≤1 physical-pixel rounding tolerance. Quarantine timed-out uncancelled raw work until drained, fresh baseline before current intent, no obsolete cache or retry storm. **Ownership:** `lib/core/window/window_adapter.dart`, `window_service.dart`, adjacent intent/result values, platform strategy readback, matching window/controller tests. **Trace:** F35-02 AC5; F35-05 AC3–6, E. **Verify:** `bobp make test FILE=test/core/window`; no-op/mismatch/missing cached-only evidence, old surface/generation, late completion/disposal, permanently hung lane/unavailable result and forced identical retry. Cached getters never claim native readback; advancing Dart frames never prove pixels.
+
+### Phase 10 — F1: Executable local native acceptance plan · `*uat` preparation
+
+**Status:** Complete — [UAT_PLAN.md](docs/sprints/F-35-reliability/UAT_PLAN.md), [Trin QA PASS + Smith UX](docs/sprints/F-35-reliability/PHASE10_QA.md) (`rubric UAT: COVER=S STEPS=S FAIL=S DATA=S EVID=S`), [Switch no blockers](docs/sprints/F-35-reliability/PHASE10_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE10_LEAD.md). Missing `app/integration_test/` coverage gap recorded without unapproved Makefile targets; isolated `HOME` and headless `mutter` Xwayland procedure protects `PID 237798`; user soak candidates stay `PENDING`.
+
+- [x] **10.1 · L3 · Trin:** Write `docs/sprints/F-35-reliability/UAT_PLAN.md` with Morpheus/Smith review: isolated debug/release process, preserved incident evidence/PID, actual visible time/intent/geometry/reservation, native-stall-with-Dart-progress case, frame pacing/CPU/surface evidence limitations, user scheduling and stop criteria. **Trace:** F35-06 AC1–6, F. **Verify:** inspect step-by-step UAT rubric coverage and approvals in CHAT. `app/integration_test/` currently does not exist: explicitly resolve test entry/coverage or documented manual procedure before running any `bobp make integration-test-linux`; absence remains a coverage gap. Proposed 1,000 transitions/20 sleep cycles/48h soak are unagreed candidates. New repeatable harness/target requires Tank preflight, not incidental tooling scope.
+
+### Phase 11 — F2: Reviewed local native experiment · `*spike`
+
+**Status:** Complete — [NATIVE_FINDING.md](docs/sprints/F-35-reliability/NATIVE_FINDING.md), [Trin QA PASS](docs/sprints/F-35-reliability/PHASE11_QA.md), [Switch no blockers](docs/sprints/F-35-reliability/PHASE11_SECURITY.md), [Morpheus APPROVE](docs/sprints/F-35-reliability/PHASE11_LEAD.md) (`LOOP_SPIKE` all **S**). Symmetric `66s` isolated `mutter --headless` A/B runs (`Arm A` vs `Arm B` `frame_sync=FALSE`), controlled stall check (`stall-probe.out`: `10/0`), clean revert of `my_application.cc`, and clean `build-linux-clean.out` recorded.
+
+- [x] **11.1 · L3 · Neo:** Execute approved isolated GTK frame-sync A/B characterization and controlled native-stall case; write `docs/sprints/F-35-reliability/NATIVE_FINDING.md` with configuration, counts/duration, evidence and limitations. **Ownership:** disposable local experiment and finding only; no production workaround/private GTK offsets/thaw code. **Trace:** F35-06 AC1–2,5, F. **Verify:** reviewed Phase10 procedure; `bobp make build-linux` for isolated release, `bobp make run-linux` only for the separately approved debug test process; applicable integration target only after coverage prerequisite. Preserve PID237798, use serial wrappers and preserve logs. Measured prevention/recovery differs from unproven cause; no automatic production-fix selection.
+
+### Phase 12 — F3: Coordinated real desktop acceptance · `*uat`
+
+**Status:** Local UAT complete (user-scheduled hardware sleep/wake & 48h soak **`PENDING`**; unattended readiness withheld) — [PHASE12_UAT_RESULTS.md](docs/sprints/F-35-reliability/PHASE12_UAT_RESULTS.md), [Trin QA PASS local / PENDING user soak](docs/sprints/F-35-reliability/PHASE12_QA.md) (`rubric LOOP_UAT: REALIS=A MATRIX=S ERGON=A DEFECT=S GOAL=S`), [Switch no blockers](docs/sprints/F-35-reliability/PHASE12_SECURITY.md), [Morpheus APPROVE local / unattended PENDING](docs/sprints/F-35-reliability/PHASE12_LEAD.md). Clean `66s` isolated `mutter 51.1 --headless` release (`pid=921801`) & debug (`pid=943370`) runs confirmed `DOCK`, `55px` strut, `_NET_WORKAREA=0,55,1920,1025`, steady `10s` paints, `AppDiagnostics`/`HappeningDiagnostics` ticks, zero `[ERR]`/`[WRN]`; `xdotool`/`xwininfo` and `app/integration_test/` absent.
+
+- [x] **12.1 · L3 · Smith:** Execute approved local debug/release interaction/display/idle scenarios with Trin evidence capture (`[x]` local executed; user sleep/wake & 48h soak **`PENDING`**); coordinate sleep/wake and longer-use scheduling with user. **Trace:** F35-06 AC3–6, F. **Verify:** Phase10 exact scenarios and signed result table recording visible progression/final intent/geometry/reservation, counts/durations, platform/skips and native-stall handling. No automatic suspend/restart. Unavailable scheduling/soak evidence stays pending; recurrent silent staleness blocks dependable unattended-use sign-off.
+
+## Phase gate ledger — separate from counted execution tasks
+
+Each cell is a separate ordered gate; leave unchecked without recorded evidence. For phases10–12 Trin reviews plan/results, Switch reviews experiment/data/native safety, Morpheus reviews method/conclusion; scoped quick passes still require a verdict.
+
+| Phase | Trin verification | Switch security | Morpheus approval |
+| --- | --- | --- | --- |
+| 1 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE1_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE1_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE1_LEAD.md) |
+| 2 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE2_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE2_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE2_LEAD.md) |
+| 3 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE3_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE3_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE3_LEAD.md) |
+| 4 | [x] [QA PASS + Smith](docs/sprints/F-35-reliability/PHASE4_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE4_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE4_LEAD.md) |
+| 5 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE5_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE5_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE5_LEAD.md) |
+| 6 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE6_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE6_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE6_LEAD.md) |
+| 7 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE7_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE7_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE7_LEAD.md) |
+| 8 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE8_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE8_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE8_LEAD.md) |
+| 9 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE9_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE9_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE9_LEAD.md) |
+| 10 | [x] [QA PASS + Smith](docs/sprints/F-35-reliability/PHASE10_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE10_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE10_LEAD.md) |
+| 11 | [x] [QA PASS](docs/sprints/F-35-reliability/PHASE11_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE11_SECURITY.md) | [x] [APPROVE](docs/sprints/F-35-reliability/PHASE11_LEAD.md) |
+| 12 | [x] [PASS local / soak PENDING](docs/sprints/F-35-reliability/PHASE12_QA.md) | [x] [No blockers](docs/sprints/F-35-reliability/PHASE12_SECURITY.md) | [x] [APPROVE local / soak PENDING](docs/sprints/F-35-reliability/PHASE12_LEAD.md) |
+
+## Stage 3: Local closeout
+
+Mouse posts `phase close` after phase gates; incomplete native gates remain explicit blockers. Closeout actions do not authorize publishing.
+
+- [x] **C.1 · L2 · Tank:** `*devops sdlc-check` against actual targets/dependencies and recorded test/lint/native build evidence; resolve drift. **Trace:** SDLC bookend. **Verify:** inspect SDLC conformance and exact current `bobp make test`, `bobp make lint`, `bobp make build-linux` evidence; rerun only if changed/missing. No clean/install or interruption of incident workspace.
+- [x] **C.2 · L2 · Oracle:** Groom domain/story/architecture/result docs and mirrors; check SDLC/STRATEGY/UAT/FINDING/DECISION/LESSON rubrics where applicable. **Trace:** documentation closeout. **Verify:** recorded rubric verdicts and links; pending claims remain pending.
+- [x] **C.3 · L3 · Smith:** Final `*user test F-35` with Trin, UI/native result and lessons review. **Trace:** F35-01–06. **Verify:** UAT verdict supported by Phase10–12 results; deterministic success alone cannot certify unattended reliability.
+- [x] **C.4 · L2 · Mouse:** Collect team retro/backlog, reconcile board and complexity tally in `agents/mouse/sprint_log.md`. **Trace:** sprint coordination. **Verify:** each gate/evidence checked before completion; retro and follow-on protection gaps posted to Cypher.
+- [x] **C.5 · L2 · Cypher:** `*pm review F-35` local readiness decision, incorporating pending/native failures and follow-on protection gaps ([PM_CLOSEOUT_REVIEW.md](docs/sprints/F-35-reliability/PM_CLOSEOUT_REVIEW.md)). **Trace:** story goal/release decision. **Verify:** explicit local decision in CHAT; no install/deploy/announcement implying release approval. Keep sprint open if required acceptance is pending.
+- [x] **C.6 · L1 · Oracle:** `*ora report F35` after Cypher's decision so archive includes it. **Trace:** reporting closeout. **Verify:** archived CHAT/report and preserved unfinished/pending records; report cannot turn a pending decision into completion.

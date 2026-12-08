@@ -129,6 +129,35 @@ void main() {
       test('returns null when list is empty', () {
         expect(layout.eventAtX(100.0, [], now), isNull);
       });
+
+      test('returns null when event spans entirely across the visible window',
+          () {
+        final spanning = CalendarEvent(
+          id: 'all-day',
+          title: 'Out of office',
+          startTime: DateTime(2026, 2, 26, 0, 0),
+          endTime: DateTime(2026, 2, 27, 0, 0),
+          color: Colors.blue,
+          calendarEventUrl: null,
+          videoCallUrl: null,
+        );
+        expect(layout.isEventVisible(spanning), isFalse);
+        expect(layout.eventAtX(200.0, [spanning], now), isNull);
+      });
+
+      test('hits partially-visible event with one endpoint in window', () {
+        final partial = CalendarEvent(
+          id: 'early',
+          title: 'Early',
+          startTime: DateTime(2026, 2, 26, 8, 0),
+          endTime: DateTime(2026, 2, 26, 10, 30),
+          color: Colors.blue,
+          calendarEventUrl: null,
+          videoCallUrl: null,
+        );
+        expect(layout.isEventVisible(partial), isTrue);
+        expect(layout.eventAtX(200.0, [partial], now), equals(partial));
+      });
     });
 
     // ── Exact-overlap stacking ────────────────────────────────────────────

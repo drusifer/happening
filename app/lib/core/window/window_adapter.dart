@@ -16,8 +16,127 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:window_manager/window_manager.dart' as wm;
+
+/// Provenance of native window geometry readback.
+///
+/// Only mapped/viewable live native queries qualify as [nativeVerified].
+/// Cached or unmapped adapter getters (e.g. `cnativeapi` Linux unmapped
+/// `requested_content_size_`) MUST be reported as [adapterReported].
+enum GeometryObservationSource {
+  nativeVerified,
+  adapterReported,
+  missing,
+  unavailable,
+}
+
+/// Raw native window readback captured by [WindowObservationProbe].
+@immutable
+class NativeWindowObservation {
+  const NativeWindowObservation({
+    required this.source,
+    this.size,
+    this.position,
+    this.surfaceId,
+    this.isVisible,
+    this.generation,
+    this.frameClock,
+    this.nativePresentationProgressed,
+    this.nativePresentationStalled,
+    this.diagnostic,
+  });
+
+  final GeometryObservationSource source;
+  final Size? size;
+  final Offset? position;
+  final String? surfaceId;
+  final bool? isVisible;
+  final int? generation;
+  final int? frameClock;
+  final bool? nativePresentationProgressed;
+  final bool? nativePresentationStalled;
+  final String? diagnostic;
+
+  bool get isNativeVerified =>
+      source == GeometryObservationSource.nativeVerified &&
+      size != null &&
+      position != null;
+
+  NativeWindowObservation copyWith({
+    int? generation,
+    int? frameClock,
+    bool? nativePresentationProgressed,
+    bool? nativePresentationStalled,
+  }) =>
+      NativeWindowObservation(
+        source: source,
+        size: size,
+        position: position,
+        surfaceId: surfaceId,
+        isVisible: isVisible,
+        generation: generation ?? this.generation,
+        frameClock: frameClock ?? this.frameClock,
+        nativePresentationProgressed:
+            nativePresentationProgressed ?? this.nativePresentationProgressed,
+        nativePresentationStalled:
+            nativePresentationStalled ?? this.nativePresentationStalled,
+        diagnostic: diagnostic,
+      );
+}
+
+/// Classifies native window readback provenance so unmapped/cached getters
+/// never claim verified native geometry.
+GeometryObservationSource classifyNativeWindowSource({
+  required bool hasWindow,
+  required bool isVisible,
+  Size? size,
+  Offset? position,
+  String? error,
+}) {
+  if (error != null) return GeometryObservationSource.unavailable;
+  if (!hasWindow || size == null || position == null) {
+    return GeometryObservationSource.missing;
+  }
+  if (!isVisible) return GeometryObservationSource.adapterReported;
+  return GeometryObservationSource.nativeVerified;
+}
+
+/// Builds a [NativeWindowObservation] from raw window readback fields.
+NativeWindowObservation buildNativeWindowObservation({
+  required bool hasWindow,
+  required bool isVisible,
+  Rect? bounds,
+  String? surfaceId,
+  String? error,
+  String? diagnostic,
+}) {
+  final size = bounds?.size;
+  final position = bounds?.topLeft;
+  final source = classifyNativeWindowSource(
+    hasWindow: hasWindow,
+    isVisible: isVisible,
+    size: size,
+    position: position,
+    error: error,
+  );
+  return NativeWindowObservation(
+    source: source,
+    size: size,
+    position: position,
+    surfaceId: surfaceId,
+    isVisible: hasWindow ? isVisible : null,
+    diagnostic: diagnostic ?? error,
+  );
+}
+
+/// Optional native observation seam separated from [WindowAdapter] so existing
+/// Mockito mocks remain unbroken while verified adapters expose provenance,
+/// surface identity, and optional native presentation telemetry.
+abstract interface class WindowObservationProbe {
+  Future<NativeWindowObservation> observeWindow({int? generation});
+}
 
 abstract class WindowAdapter {
   double getDevicePixelRatio();
@@ -45,7 +164,7 @@ abstract class WindowAdapter {
   Future<void> blur();
 }
 
-class NativeWindowAdapter implements WindowAdapter {
+class NativeWindowAdapter implements WindowAdapter, WindowObservationProbe {
   NativeWindowAdapter();
 
   static final _log = Logger('NativeWindowAdapter');
@@ -54,6 +173,37 @@ class NativeWindowAdapter implements WindowAdapter {
 
   wm.Window get _window =>
       _cachedWindow ??= wm.WindowManager.instance.getCurrent()!;
+
+  @override
+  Future<NativeWindowObservation> observeWindow({int? generation}) async {
+    try {
+      final current = wm.WindowManager.instance.getCurrent();
+      if (current == null) {
+        return buildNativeWindowObservation(
+          hasWindow: false,
+          isVisible: false,
+          diagnostic: 'WindowManager.getCurrent returned null',
+        ).copyWith(generation: generation);
+      }
+      _cachedWindow = current;
+      final isVisible = current.isVisible;
+      return buildNativeWindowObservation(
+        hasWindow: true,
+        isVisible: isVisible,
+        bounds: current.position.toOffset() & current.size.toSize(),
+        surfaceId: '${current.id}',
+        diagnostic: isVisible
+            ? null
+            : 'window unmapped/invisible; nativeapi may return cached size',
+      ).copyWith(generation: generation);
+    } catch (error) {
+      return buildNativeWindowObservation(
+        hasWindow: false,
+        isVisible: false,
+        error: '$error',
+      ).copyWith(generation: generation);
+    }
+  }
 
   String _dumpWindowState(wm.Window w) {
     return 'id=${w.id} visible=${w.isVisible} frameless=${w.isFrameless} '

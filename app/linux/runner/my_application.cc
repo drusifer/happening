@@ -9,9 +9,31 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  guint diagnostics_source;
+  guint64 diagnostics_draws;
+  gint64 diagnostics_last_draw;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Independent of Dart: tells us whether GTK still services its main loop when
+// the Dart heartbeat or Flutter's completed-frame reports stop after sleep.
+static gboolean diagnostics_heartbeat(gpointer data) {
+  MyApplication* self = MY_APPLICATION(data);
+  const gint64 age_ms = self->diagnostics_last_draw == 0
+      ? -1 : (g_get_monotonic_time() - self->diagnostics_last_draw) / 1000;
+  g_message("HappeningDiagnostics GTK heartbeat draws=%" G_GUINT64_FORMAT
+            " lastDrawAgeMs=%" G_GINT64_FORMAT,
+            self->diagnostics_draws, age_ms);
+  return G_SOURCE_CONTINUE;
+}
+
+static gboolean diagnostics_draw(GtkWidget*, cairo_t*, gpointer data) {
+  MyApplication* self = MY_APPLICATION(data);
+  self->diagnostics_draws++;
+  self->diagnostics_last_draw = g_get_monotonic_time();
+  return FALSE;
+}
 
 // Called when first Flutter frame received.
 // This callback exists to defer the window show until Flutter has content,
@@ -95,6 +117,11 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  g_signal_connect_after(view, "draw", G_CALLBACK(diagnostics_draw), self);
+  if (self->diagnostics_source == 0) {
+    self->diagnostics_source =
+        g_timeout_add_seconds(30, diagnostics_heartbeat, self);
+  }
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
@@ -163,6 +190,10 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  if (self->diagnostics_source != 0) {
+    g_source_remove(self->diagnostics_source);
+    self->diagnostics_source = 0;
+  }
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

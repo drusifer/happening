@@ -13,6 +13,7 @@ import 'package:happening/core/settings/settings_service.dart';
 import 'package:happening/features/calendar/calendar_controller.dart';
 import 'package:happening/features/calendar/calendar_event.dart';
 import 'package:happening/features/calendar/calendar_service.dart';
+import 'package:happening/features/calendar/schedule_snapshot.dart';
 import 'package:happening/features/timeline/settings_panel.dart';
 
 // ── Fake ─────────────────────────────────────────────────────────────────────
@@ -21,7 +22,9 @@ class _FakeCalendarService implements CalendarService {
   @override
   Future<List<CalendarMeta>> fetchCalendarList() async => [];
   @override
-  Future<List<CalendarEvent>> fetchEvents(String calendarId) async => [];
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+          {ScheduleCoverage? coverage}) async =>
+      [];
   @override
   Future<List<CalendarEvent>> fetchTodayEvents() async => [];
 }

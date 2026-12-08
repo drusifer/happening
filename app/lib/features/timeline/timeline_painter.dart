@@ -328,8 +328,7 @@ class TimelinePainter extends CustomPainter {
 
         // ── Events and tasks ───────────────────────────────────────────────────
         for (final event in events) {
-          if (!layout.isVisible(event.startTime) &&
-              !layout.isVisible(event.endTime)) {
+          if (!layout.isEventVisible(event)) {
             continue;
           }
           final x = layout.xForTime(event.startTime, now);

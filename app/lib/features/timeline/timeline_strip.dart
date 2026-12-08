@@ -19,15 +19,20 @@ import 'package:happening/core/audio/countdown_audio_service.dart';
 import 'package:happening/core/display/display_service.dart';
 import 'package:happening/core/settings/settings_service.dart';
 import 'package:happening/core/time/clock_service.dart';
+import 'package:happening/core/window/request_result.dart';
 import 'package:happening/core/window/strip_controller.dart';
+import 'package:happening/core/window/strip_state.dart';
+import 'package:happening/core/window/strip_visibility_port.dart';
 import 'package:happening/core/window/window_service.dart';
 import 'package:happening/features/calendar/calendar_controller.dart';
 import 'package:happening/features/calendar/calendar_event.dart';
+import 'package:happening/features/calendar/schedule_snapshot.dart';
 import 'package:happening/features/timeline/countdown_display.dart';
 import 'package:happening/features/timeline/display_fallback_indicator.dart';
 import 'package:happening/features/timeline/expansion_logic.dart';
 import 'package:happening/features/timeline/focus/timeline_focus_controller.dart';
 import 'package:happening/features/timeline/hover_detail_overlay.dart';
+import 'package:happening/features/timeline/mini_countdown_fit.dart';
 import 'package:happening/features/timeline/painters/astro_objects.dart';
 import 'package:happening/features/timeline/painters/astronomical_background_layer.dart';
 import 'package:happening/features/timeline/settings_panel.dart';
@@ -52,7 +57,11 @@ class _CountdownContentSpec {
     required this.fontSize,
     required this.stripBg,
     this.alignment = Alignment.center,
+    this.maxScale = double.infinity,
   });
+
+  /// Upper bound on urgency enlargement; never below 1.
+  final double maxScale;
 
   final Duration countdown;
   final CountdownMode mode;
@@ -67,7 +76,7 @@ class _CountdownContentSpec {
 class TimelineStrip extends StatefulWidget {
   const TimelineStrip({
     super.key,
-    required this.events,
+    this.snapshot,
     required this.clockService,
     required this.settingsService,
     required this.onSignOut,
@@ -77,12 +86,12 @@ class TimelineStrip extends StatefulWidget {
     this.audioService,
     this.onSignIn,
     this.onCancelSignIn,
-    this.isLoading = false,
     this.enableAnimations = true,
     this.platformOverride,
   });
 
-  final List<CalendarEvent> events;
+  final ScheduleSnapshot? snapshot;
+  List<CalendarEvent> get events => snapshot?.events ?? const [];
   final ClockService clockService;
   final CalendarController? calendarController;
   final SettingsService settingsService;
@@ -98,7 +107,8 @@ class TimelineStrip extends StatefulWidget {
   final VoidCallback? onCancelSignIn;
 
   /// Whether calendar data is still being fetched for the first time.
-  final bool isLoading;
+  bool get isLoading =>
+      snapshot != null && snapshot!.pending && !snapshot!.hasKnowledge;
 
   /// Whether to run repeating animations. Disable in tests to allow pumpAndSettle.
   final bool enableAnimations;
@@ -124,6 +134,17 @@ class _TimelineStripState extends State<TimelineStrip>
   bool _isHoveringStrip = false;
   PointerEvent? _lastPointerEvent;
   bool _isSettingsOpen = false;
+  final _toolbarKey = GlobalKey();
+  double _toolbarWidth = 0;
+  bool _toolbarMeasureQueued = false;
+
+  // Nonshrinking mini width envelope for one account/font/style session.
+  Object? _footprintKey;
+  double _footprintEnvelope = 0;
+  int _footprintDigits = 0;
+  double? _footprintFontPx;
+  DateTime? _footprintTarget;
+  bool _footprintQueued = false;
   final GlobalKey _displaySectionKey = GlobalKey(debugLabel: 'DisplaySection');
   ExpansionState? _lastSentExpansionState;
   late Stream<DateTime> _paintTicks;
@@ -152,17 +173,31 @@ class _TimelineStripState extends State<TimelineStrip>
     _windowService = widget.windowService;
     _paintTicks = widget.clockService.tick10s;
     _countdownTicks = widget.clockService.tick1s;
-    _stripController = StripController(windowService: _windowService);
     _hideAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
       value: 1.0,
-    )..addListener(_onHideAnimTick);
+    );
     _keyboardFocusNode = FocusNode(debugLabel: 'TimelineStripFocus');
     _focusController = TimelineFocusController(
       windowService: _windowService,
     );
     _focusController.isSentToBackNotifier.addListener(_onSentToBackChanged);
+    _stripController = StripController(
+      windowService: _windowService,
+      visibilityPort: StripVisibilityPort(
+        isMounted: () => mounted,
+        isSentToBack: () => _focusController.isSentToBack,
+        restoreToFront: _focusController.restoreToFront,
+        sendToBack: _focusController.sendToBack,
+        prepareHideCollapse: _prepareHideCollapse,
+        prepareShowContent: _prepareShowContent,
+        animateToHidden: () => _awaitAnimation(_hideAnim.reverse()),
+        animateToShown: () => _awaitAnimation(_hideAnim.forward()),
+        cancelAnimation: () => _hideAnim.stop(canceled: true),
+        snapAnimationToState: _snapHideAnimationToState,
+      ),
+    );
 
     // S5-FIX: Listen to settings changes to update heights and trigger rebuild
     widget.settingsService.addListener(_onSettingsChanged);
@@ -194,8 +229,87 @@ class _TimelineStripState extends State<TimelineStrip>
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Theme, text scale and DPR boundaries.
+    _syncMiniFootprint();
+  }
+
+  /// Re-measures the mini allocation at snapshot, style, font and target
+  /// boundaries. Never called for ordinary countdown or urgency ticks.
+  bool _syncMiniFootprint() {
+    if (!mounted) return false;
+    final snapshot = widget.snapshot;
+    final font = widget.settingsService.current.fontSizePx;
+    // A pending height re-apply picks up a width stored for the new font.
+    final fontChanged = _footprintFontPx != null && _footprintFontPx != font;
+    _footprintFontPx = font;
+    if (snapshot == null) return false;
+
+    final metrics = CountdownMetrics.of(context, font * 1.5);
+    final key = (snapshot.accountEpoch, metrics.key);
+    if (key != _footprintKey) {
+      _footprintKey = key;
+      _footprintEnvelope = 0;
+      _footprintDigits = 0;
+    }
+    final now = widget.clockService.now;
+    final targets = [
+      for (final event in snapshot.events) ...[
+        event.startTime.difference(now),
+        event.endTime.difference(now),
+      ],
+    ];
+    var digits = _footprintDigits;
+    for (final remaining in targets) {
+      digits = math.max(digits, hourDigitsOf(remaining));
+    }
+    if (_footprintEnvelope == 0 || digits > _footprintDigits) {
+      _footprintDigits = digits;
+      _footprintEnvelope =
+          math.max(_footprintEnvelope, metrics.envelopeWidth(digits));
+    }
+    // Also check the strings these targets actually format to.
+    for (final remaining in targets) {
+      _footprintEnvelope = math.max(_footprintEnvelope,
+          metrics.boxSize(CountdownDisplay.format(remaining)).width);
+    }
+
+    final before = _windowService.getMiniWidth(font);
+    final width = metrics.miniWidth(_footprintEnvelope);
+    if (fontChanged) {
+      _windowService.setMiniFootprint(font, width);
+    } else {
+      unawaited(reportRequest(_stripController.updateMiniFootprint(font, width),
+          _log, 'mini footprint'));
+    }
+    return before != _windowService.getMiniWidth(font);
+  }
+
+  /// A new countdown target, or a clock discontinuity that needs more hour
+  /// digits than measured, is a boundary; ordinary ticks are not.
+  void _noteFootprintTarget(DateTime? target, Duration remaining) {
+    if (target == _footprintTarget &&
+        hourDigitsOf(remaining) <= _footprintDigits) {
+      return;
+    }
+    _footprintTarget = target;
+    if (_footprintQueued) return;
+    _footprintQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _footprintQueued = false;
+      if (_syncMiniFootprint()) {
+        setState(() {
+          return;
+        });
+      }
+    });
+  }
+
   void _onSettingsChanged() {
     if (mounted) {
+      _syncMiniFootprint();
       _updateHeights();
       unawaited(_syncWindowBehavior());
       setState(() {
@@ -210,7 +324,11 @@ class _TimelineStripState extends State<TimelineStrip>
     if (oldWidget.settingsService != widget.settingsService) {
       oldWidget.settingsService.removeListener(_onSettingsChanged);
       widget.settingsService.addListener(_onSettingsChanged);
+      _syncMiniFootprint();
       _updateHeights();
+    }
+    if (!identical(oldWidget.snapshot, widget.snapshot)) {
+      _syncMiniFootprint();
     }
 
     if (oldWidget.events != widget.events) {
@@ -240,8 +358,8 @@ class _TimelineStripState extends State<TimelineStrip>
     if (widget.audioService == null) {
       _audioService.dispose();
     }
-    _hideAnim.dispose();
     _stripController.dispose();
+    _hideAnim.dispose();
     _focusController.isSentToBackNotifier.removeListener(_onSentToBackChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
     _astroDataService.removeListener(_onAstroDataChanged);
@@ -289,7 +407,9 @@ class _TimelineStripState extends State<TimelineStrip>
       });
     }
     // Collapse, then re-place the window; a second click shares this run.
-    await _stripController.refreshPlacement();
+    final result = await reportRequest(
+        _stripController.refreshPlacement(), _log, 'refresh placement');
+    if (!mounted || !result.isCompleted) return;
 
     _log.fine('TimelineStrip.resetFreshCollapsed DONE '
         'hovered=${_hoveredEvent != null} hovering=$_isHoveringStrip '
@@ -298,12 +418,37 @@ class _TimelineStripState extends State<TimelineStrip>
         'layout=${_layout != null} events=${widget.events.length}');
   }
 
-  void _onHideAnimTick() {
-    if (mounted) {
-      setState(() {
-        return;
-      });
+  bool _togglingSendToBack = false;
+
+  Future<void> _toggleSendToBack() async {
+    if (_togglingSendToBack) return;
+    _togglingSendToBack = true;
+    try {
+      if (_focusController.isSentToBack) {
+        await _focusController.restoreToFront();
+        if (!mounted) return;
+        await _resetToFreshCollapsedState();
+      } else {
+        await _resetToFreshCollapsedState();
+        if (!mounted) return;
+        await _focusController.sendToBack();
+      }
+    } finally {
+      _togglingSendToBack = false;
     }
+  }
+
+  Future<void> _awaitAnimation(TickerFuture tickerFuture) async {
+    try {
+      await tickerFuture.orCancel;
+    } on TickerCanceled {
+      return;
+    }
+  }
+
+  void _snapHideAnimationToState(StripState confirmed) {
+    if (!mounted) return;
+    _hideAnim.value = confirmed == StripState.hidden ? 0.0 : 1.0;
   }
 
   void _onSentToBackChanged() {
@@ -314,8 +459,6 @@ class _TimelineStripState extends State<TimelineStrip>
     }
   }
 
-  bool _isHidden = false;
-  bool _preHideSentToBack = false;
   DateTime? _mutedMeetingStartTime;
   late AnimationController _hideAnim;
 
@@ -344,7 +487,8 @@ class _TimelineStripState extends State<TimelineStrip>
         _isHoveringStrip = false;
         _hoveredEvent = null;
       });
-      unawaited(_stripController.collapse());
+      unawaited(reportRequest(
+          _stripController.collapse(), _log, 'lifecycle collapse'));
     }
   }
 
@@ -368,13 +512,15 @@ class _TimelineStripState extends State<TimelineStrip>
     final mouseY = details.localPosition.dy;
     final isOverStripZone = mouseY < _collapsedHeight;
 
+    final visibleEvents = widget.events.where(layout.isEventVisible).toList();
+
     // Overlap ranks computed before bounds so effectiveEndX trims stacked cards,
     // and before sort so rank breaks duration ties.
-    final overlapRanks = layout.computeExactOverlapRanks(widget.events, _now);
+    final overlapRanks = layout.computeExactOverlapRanks(visibleEvents, _now);
 
     // Sort ascending by duration so shorter events win hit-testing; within same
     // duration, higher rank (topmost card) comes first.
-    final sortedEvents = [...widget.events]..sort((a, b) {
+    final sortedEvents = [...visibleEvents]..sort((a, b) {
         final durCmp = a.duration.compareTo(b.duration);
         if (durCmp != 0) return durCmp;
         final aRank = overlapRanks[a.id]?.rank ?? 0;
@@ -401,9 +547,12 @@ class _TimelineStripState extends State<TimelineStrip>
       _log.fine(
           '[TS] expansion → ${state.name} mouseX=${mouseX.toStringAsFixed(1)} mouseY=${mouseY.toStringAsFixed(1)} isExit=${details is PointerExitEvent}');
     }
-    unawaited(state == ExpansionState.expanded
-        ? _stripController.expand()
-        : _stripController.collapseFromHover());
+    unawaited(reportRequest(
+        state == ExpansionState.expanded
+            ? _stripController.expand()
+            : _stripController.collapseFromHover(),
+        _log,
+        'hover transition'));
 
     final newAstroHit =
         _computeAstroHit(layout, mouseX, mouseY, isOverStripZone);
@@ -512,59 +661,47 @@ class _TimelineStripState extends State<TimelineStrip>
     return (endX - startX).abs().clamp(minCardWidth, double.infinity);
   }
 
-  Future<void> _hideStrip() async {
-    _log.info(
-        'TimelineStrip: hiding strip (preHideSentToBack=$_preHideSentToBack, settingsOpen=$_isSettingsOpen, hoveredEvent=$_hoveredEvent)');
-    _preHideSentToBack = _focusController.isSentToBack;
-    if (_preHideSentToBack) {
-      _log.fine(
-          'TimelineStrip: strip was sent-to-back, restoring to front first');
-      await _focusController.restoreToFront();
-    }
-
-    // Collapse before hiding to reset OS min/max window constraints!
-    _log.fine('TimelineStrip: ensuring strip is collapsed before hiding');
+  void _prepareHideCollapse() {
+    if (!mounted) return;
     setState(() {
       _hoveredEvent = null;
       _isSettingsOpen = false;
     });
     _lastSentExpansionState = ExpansionState.collapsed;
-    await _stripController.collapse();
-
-    setState(() {
-      _isHidden = true;
-    });
-    _log.fine('TimelineStrip: reversing hide animation');
-    await _hideAnim.reverse();
-    // Release the strut + shrink to the mini pill in one applier call (mirror of
-    // show). Done AFTER the fade so the window shrinks once content is out.
-    _log.info('TimelineStrip: hiding window via stripController.hide()');
-    await _stripController.hide();
-    _log.info('TimelineStrip: hide complete');
   }
 
-  Future<void> _showStrip() async {
-    _log.info('TimelineStrip: restoring strip');
-    // Rebuild the full-strip content first so the present composites the right
-    // frame.
+  void _prepareShowContent() {
+    if (!mounted) return;
     setState(() {
-      _isHidden = false;
       _isHoveringStrip = false;
     });
-    // Restore via the controller's show() — hidden→shown routes through the
-    // validated showStrip sequence (reserve→size→present), the one path that
-    // keeps the strip in its strut.
-    _log.fine('TimelineStrip: restoring window via stripController.show()');
-    await _stripController.show();
-    _log.fine('TimelineStrip: playing show animation');
-    await _hideAnim.forward();
-    if (_preHideSentToBack) {
-      _log.info('TimelineStrip: restoring sent-to-back state');
-      await _focusController.sendToBack();
-      _preHideSentToBack = false;
-    }
-    _log.info('TimelineStrip: show complete');
   }
+
+  /// Calendar-only refresh: never touches visibility or native placement.
+  Widget _calendarRefresh() => SizedBox(
+        width: kMiniControlExtent,
+        height: kMiniControlExtent,
+        child: IconButton(
+          tooltip: 'Refresh calendar',
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints.tightFor(
+              width: kMiniControlExtent, height: kMiniControlExtent),
+          style: ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            side: WidgetStateProperty.resolveWith((states) => BorderSide(
+                  color: states.contains(WidgetState.focused)
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outline,
+                  width: states.contains(WidgetState.focused) ? 2 : 1,
+                )),
+            backgroundColor:
+                WidgetStatePropertyAll(Theme.of(context).colorScheme.surface),
+          ),
+          onPressed: () => unawaited(widget.calendarController?.refresh()),
+          icon: const Icon(Icons.refresh,
+              size: 22, semanticLabel: 'Refresh calendar'),
+        ),
+      );
 
   void _toggleSettings() {
     setState(() {
@@ -572,10 +709,12 @@ class _TimelineStripState extends State<TimelineStrip>
       _hoveredEvent = null;
     });
     if (_isSettingsOpen) {
-      unawaited(_stripController.expand());
+      unawaited(
+          reportRequest(_stripController.expand(), _log, 'settings expand'));
       unawaited(_windowService.focus());
     } else {
-      unawaited(_stripController.collapse());
+      unawaited(reportRequest(
+          _stripController.collapse(), _log, 'settings collapse'));
     }
   }
 
@@ -665,7 +804,7 @@ class _TimelineStripState extends State<TimelineStrip>
 
     // Left toolbar: left:40 (clears 36px hide button) + 3×(pad6+icon24+pad6) + 2×4px spacers,
     // plus 15px extra clearance.
-    const double leftToolbarRight = 40.0 + 3 * 36.0 + 2 * 4.0 + 15.0;
+    final double leftToolbarRight = 54 + _toolbarWidth;
     // CountdownDisplay (untilNext mode) sits just left of the now line.
     // Its width is padding(12) + text — longest format "X h YY min" ≈ fontSize × 6.0.
     // Now line must clear: toolbar + 8px gap + countdown widget + 8px gap.
@@ -687,7 +826,7 @@ class _TimelineStripState extends State<TimelineStrip>
     );
     _layout = layout;
 
-    if (_isHidden || _hideAnim.value < 1.0) {
+    if (_stripController.shouldRenderMini) {
       return _buildMiniWidget(context, constraints);
     }
 
@@ -791,7 +930,8 @@ class _TimelineStripState extends State<TimelineStrip>
                 child: Center(
                   child: _IconButton(
                     icon: Icons.arrow_left,
-                    onTap: () => unawaited(_hideStrip()),
+                    onTap: () => unawaited(reportRequest(
+                        _stripController.hideStrip(), _log, 'hide strip')),
                     stripBackgroundColor: stripBg,
                   ),
                 ),
@@ -815,7 +955,8 @@ class _TimelineStripState extends State<TimelineStrip>
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
-          onTap: () => unawaited(_showStrip()),
+          onTap: () => unawaited(
+              reportRequest(_stripController.showStrip(), _log, 'show strip')),
           child: Container(
             width: miniWidth,
             height: _collapsedHeight,
@@ -823,108 +964,135 @@ class _TimelineStripState extends State<TimelineStrip>
             // full strip fades by); the countdown text + icon stay fully opaque.
             color: stripBg.withValues(alpha: settings.idleTimelineOpacity),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Padding(
-                  padding: const EdgeInsets.only(left: 8.0),
+                  padding: const EdgeInsets.only(left: kMiniLeadingInset),
                   child: _IconButton(
                     icon: Icons.arrow_right,
-                    onTap: () => unawaited(_showStrip()),
+                    onTap: () => unawaited(reportRequest(
+                        _stripController.showStrip(), _log, 'show strip')),
                     stripBackgroundColor: stripBg,
                   ),
                 ),
-                Flexible(
+                if (widget.calendarController != null) ...[
+                  const SizedBox(width: kMiniControlGap),
+                  _calendarRefresh(),
+                  const SizedBox(width: kMiniCountdownLeadingGap),
+                ],
+                Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.only(right: 12.0),
-                    child: StreamBuilder<DateTime>(
-                      stream: _countdownTicks,
-                      initialData: _now,
-                      builder: (context, timeSnapshot) {
-                        final tickNow = timeSnapshot.data!;
-                        final tickActive =
-                            _layout?.activeEvent(widget.events, tickNow);
-                        final tickNextOverlap = tickActive != null
-                            ? (widget.events
-                                    .where((e) =>
-                                        e.startTime.isAfter(tickNow) &&
-                                        !e.startTime
-                                            .isAfter(tickActive.endTime))
-                                    .toList()
-                                  ..sort((a, b) =>
-                                      a.startTime.compareTo(b.startTime)))
-                                .firstOrNull
-                            : null;
-                        final tickNextToStart = tickActive == null
-                            ? (widget.events
-                                    .where((e) => e.startTime.isAfter(tickNow))
-                                    .toList()
-                                  ..sort((a, b) =>
-                                      a.startTime.compareTo(b.startTime)))
-                                .firstOrNull
-                            : null;
-                        final tickTarget = tickActive != null
-                            ? (tickNextOverlap?.startTime ?? tickActive.endTime)
-                            : tickNextToStart?.startTime;
-                        final tickMode = tickActive != null
-                            ? CountdownMode.untilEnd
-                            : CountdownMode.untilNext;
-                        final tickBaseColor = tickMode == CountdownMode.untilEnd
-                            ? (theme.brightness == Brightness.dark
-                                ? Colors.amber
-                                : Colors.orange[800]!)
-                            : theme.textTheme.bodyMedium?.color ?? Colors.white;
-                        final countdown = tickTarget != null
-                            ? (_layout?.countdownTo(tickTarget, tickNow) ??
-                                Duration.zero)
-                            : Duration.zero;
-                        _updateAnimationTimer(countdown);
-                        final isTargetingMeetingStart = tickTarget != null &&
-                            widget.events.any((e) =>
-                                e.startTime.isAtSameMomentAs(tickTarget));
-                        final isMutedForCurrentTarget =
-                            isTargetingMeetingStart &&
-                                _mutedMeetingStartTime != null &&
-                                _mutedMeetingStartTime == tickTarget;
-                        _audioService.updateRemainingSeconds(
-                          countdown.inSeconds,
-                          enabled: settings.enableAudioCountdown &&
+                    padding: EdgeInsets.only(
+                        right: widget.calendarController == null
+                            ? 12.0
+                            : kMiniCountdownTrailingGap),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: StreamBuilder<DateTime>(
+                        stream: _countdownTicks,
+                        initialData: _now,
+                        builder: (context, timeSnapshot) {
+                          final tickNow = timeSnapshot.data!;
+                          final tickActive =
+                              _layout?.activeEvent(widget.events, tickNow);
+                          final tickNextOverlap = tickActive != null
+                              ? (widget.events
+                                      .where((e) =>
+                                          e.startTime.isAfter(tickNow) &&
+                                          !e.startTime
+                                              .isAfter(tickActive.endTime))
+                                      .toList()
+                                    ..sort((a, b) =>
+                                        a.startTime.compareTo(b.startTime)))
+                                  .firstOrNull
+                              : null;
+                          final tickNextToStart = tickActive == null
+                              ? (widget.events
+                                      .where(
+                                          (e) => e.startTime.isAfter(tickNow))
+                                      .toList()
+                                    ..sort((a, b) =>
+                                        a.startTime.compareTo(b.startTime)))
+                                  .firstOrNull
+                              : null;
+                          final tickTarget = tickActive != null
+                              ? (tickNextOverlap?.startTime ??
+                                  tickActive.endTime)
+                              : tickNextToStart?.startTime;
+                          final tickMode = tickActive != null
+                              ? CountdownMode.untilEnd
+                              : CountdownMode.untilNext;
+                          final tickBaseColor =
+                              tickMode == CountdownMode.untilEnd
+                                  ? (theme.brightness == Brightness.dark
+                                      ? Colors.amber
+                                      : Colors.orange[800]!)
+                                  : theme.textTheme.bodyMedium?.color ??
+                                      Colors.white;
+                          final countdown = tickTarget != null
+                              ? (_layout?.countdownTo(tickTarget, tickNow) ??
+                                  Duration.zero)
+                              : Duration.zero;
+                          _updateAnimationTimer(countdown);
+                          _noteFootprintTarget(tickTarget, countdown);
+                          final maxScale = miniCountdownMaxScale(
+                            box: CountdownMetrics.of(
+                                    context, settings.fontSizePx * 1.5)
+                                .boxSize(CountdownDisplay.format(countdown)),
+                            width: miniWidth,
+                            height: _collapsedHeight,
+                          );
+                          final isTargetingMeetingStart = tickTarget != null &&
+                              widget.events.any((e) =>
+                                  e.startTime.isAtSameMomentAs(tickTarget));
+                          final isMutedForCurrentTarget =
                               isTargetingMeetingStart &&
-                              !isMutedForCurrentTarget,
-                        );
-                        return ValueListenableBuilder<double>(
-                          valueListenable: _flashNotifier,
-                          builder: (context, flashValue, _) {
-                            final countdownColor = _resolveCountdownColor(
-                                countdown, tickBaseColor, flashValue);
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () {
-                                if (tickTarget != null &&
-                                    isTargetingMeetingStart) {
-                                  setState(() {
-                                    _mutedMeetingStartTime = tickTarget;
-                                  });
-                                  _audioService.stop();
-                                }
-                                unawaited(_showStrip());
-                              },
-                              child: MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: _buildCountdownContent(
-                                    _CountdownContentSpec(
-                                  countdown: countdown,
-                                  mode: tickMode,
-                                  color: countdownColor,
-                                  flashValue: flashValue,
-                                  fontSize: settings.fontSizePx * 1.5,
-                                  stripBg: stripBg,
-                                  alignment: Alignment.centerRight,
-                                )),
-                              ),
-                            );
-                          },
-                        );
-                      },
+                                  _mutedMeetingStartTime != null &&
+                                  _mutedMeetingStartTime == tickTarget;
+                          _audioService.updateRemainingSeconds(
+                            countdown.inSeconds,
+                            enabled: settings.enableAudioCountdown &&
+                                isTargetingMeetingStart &&
+                                !isMutedForCurrentTarget,
+                          );
+                          return ValueListenableBuilder<double>(
+                            valueListenable: _flashNotifier,
+                            builder: (context, flashValue, _) {
+                              final countdownColor = _resolveCountdownColor(
+                                  countdown, tickBaseColor, flashValue);
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  if (tickTarget != null &&
+                                      isTargetingMeetingStart) {
+                                    setState(() {
+                                      _mutedMeetingStartTime = tickTarget;
+                                    });
+                                    _audioService.stop();
+                                  }
+                                  unawaited(reportRequest(
+                                      _stripController.showStrip(),
+                                      _log,
+                                      'show strip'));
+                                },
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: _buildCountdownContent(
+                                      _CountdownContentSpec(
+                                    countdown: countdown,
+                                    mode: tickMode,
+                                    color: countdownColor,
+                                    flashValue: flashValue,
+                                    fontSize: settings.fontSizePx * 1.5,
+                                    stripBg: stripBg,
+                                    alignment: Alignment.centerRight,
+                                    maxScale: maxScale,
+                                  )),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -1041,6 +1209,7 @@ class _TimelineStripState extends State<TimelineStrip>
               ? layout.countdownTo(tickTarget, tickNow)
               : Duration.zero;
           _updateAnimationTimer(countdown);
+          _noteFootprintTarget(tickTarget, countdown);
           final isTargetingMeetingStart = tickTarget != null &&
               widget.events
                   .any((e) => e.startTime.isAtSameMomentAs(tickTarget));
@@ -1104,9 +1273,10 @@ class _TimelineStripState extends State<TimelineStrip>
       }
     }
     return Transform.translate(
+      key: const ValueKey('countdown-shake'),
       offset: shake,
       child: Transform.scale(
-        scale: scale,
+        scale: math.min(scale, spec.maxScale),
         alignment: spec.alignment,
         child: CountdownDisplay(
           remaining: spec.countdown,
@@ -1120,6 +1290,7 @@ class _TimelineStripState extends State<TimelineStrip>
   }
 
   Widget _buildLeftToolbar(BuildContext context) {
+    _measureToolbar();
     final stripBg = Theme.of(context).brightness == Brightness.dark
         ? const Color(0xFF1A1A2E)
         : Colors.white;
@@ -1127,53 +1298,58 @@ class _TimelineStripState extends State<TimelineStrip>
       left: 54,
       top: 0,
       height: _collapsedHeight,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _IconButton(
-            icon: Icons.refresh,
-            onTap: () {
-              // Refresh = reload calendars, reset the view to fresh-collapsed,
-              // and re-place the window (re-read displays, re-reserve, move).
-              // The last two are sequenced by StripController.refreshPlacement.
-              // The re-placement takes the converged applyState order
-              // (reserve before size), which is what makes the AppBar cycle
-              // safe on Windows again (DEC-009, 695ec9f).
-              unawaited(widget.calendarController!.refresh());
-              unawaited(_resetToFreshCollapsedState());
-            },
-            stripBackgroundColor: stripBg,
-          ),
-          const SizedBox(width: 8),
-          _IconButton(
-            icon: Icons.flip_to_back,
-            active: _focusController.isSentToBack,
-            onTap: () {
-              if (_focusController.isSentToBack) {
-                unawaited(_focusController.restoreToFront());
-              } else {
-                unawaited(_focusController.sendToBack());
-              }
-            },
-            stripBackgroundColor: stripBg,
-          ),
-          const SizedBox(width: 8),
-          if (widget.displayService != null) ...[
-            DisplayFallbackIndicator(
-              displayService: widget.displayService!,
-              stripHeight: _collapsedHeight,
-              onTap: _openSettingsToDisplaySection,
-            ),
-            const SizedBox(width: 8),
-          ],
-          _IconButton(
-            icon: Icons.settings,
-            onTap: _toggleSettings,
-            stripBackgroundColor: stripBg,
-          ),
-        ],
-      ),
+      child: NotificationListener<SizeChangedLayoutNotification>(
+          onNotification: (_) {
+            _measureToolbar();
+            return true;
+          },
+          child: SizeChangedLayoutNotifier(
+              child: Row(
+            key: _toolbarKey,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _IconButton(
+                icon: Icons.refresh,
+                onTap: () => unawaited(widget.calendarController?.refresh()),
+                stripBackgroundColor: stripBg,
+              ),
+              const SizedBox(width: 8),
+              _IconButton(
+                icon: Icons.flip_to_back,
+                active: _focusController.isSentToBack,
+                onTap: () => unawaited(_toggleSendToBack()),
+                stripBackgroundColor: stripBg,
+              ),
+              const SizedBox(width: 8),
+              if (widget.displayService != null) ...[
+                DisplayFallbackIndicator(
+                  displayService: widget.displayService!,
+                  stripHeight: _collapsedHeight,
+                  onTap: _openSettingsToDisplaySection,
+                ),
+                const SizedBox(width: 8),
+              ],
+              _IconButton(
+                icon: Icons.settings,
+                onTap: _toggleSettings,
+                stripBackgroundColor: stripBg,
+              ),
+            ],
+          ))),
     );
+  }
+
+  void _measureToolbar() {
+    if (_toolbarMeasureQueued) return;
+    _toolbarMeasureQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _toolbarMeasureQueued = false;
+      if (!mounted) return;
+      final box = _toolbarKey.currentContext?.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize && box.size.width != _toolbarWidth) {
+        setState(() => _toolbarWidth = box.size.width);
+      }
+    });
   }
 
   void _openSettingsToDisplaySection() {

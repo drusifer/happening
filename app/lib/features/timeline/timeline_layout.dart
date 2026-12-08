@@ -111,12 +111,13 @@ class TimelineLayout {
   /// where only the bottom card's wider effective end reaches.
   CalendarEvent? eventAtX(
       double mouseX, List<CalendarEvent> events, DateTime now) {
-    final overlapRanks = computeExactOverlapRanks(events, now);
+    final visibleEvents = events.where(isEventVisible).toList();
+    final overlapRanks = computeExactOverlapRanks(visibleEvents, now);
     CalendarEvent? bestHit;
     Duration? minDuration;
     int bestRank = -1;
 
-    for (final event in events) {
+    for (final event in visibleEvents) {
       final x = effectiveStartX(event, now, overlapRanks);
       final endX = effectiveEndX(event, now, overlapRanks);
 
@@ -154,6 +155,11 @@ class TimelineLayout {
   /// Whether [time] falls within the visible window.
   bool isVisible(DateTime time) =>
       !time.isBefore(windowStart) && !time.isAfter(windowEnd);
+
+  /// Whether [event] has at least one endpoint within the visible window
+  /// (matching painted event visibility).
+  bool isEventVisible(CalendarEvent event) =>
+      isVisible(event.startTime) || isVisible(event.endTime);
 
   /// Returns the centerX and gap duration (minutes) for each gap between
   /// adjacent events that is at least [minPx] pixels wide. (S4-19)

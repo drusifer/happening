@@ -38,12 +38,25 @@ class CountdownDisplay extends StatelessWidget {
   final double fontSize;
   final Color? backgroundColor;
 
+  /// Padding around the text, shared with painted-envelope measurement.
+  static const padding = EdgeInsets.symmetric(horizontal: 6, vertical: 2);
+
+  /// How far the box shadow paints beyond the padded box (blur 3, offset 1,1).
+  static const shadowOutsets = EdgeInsets.fromLTRB(2, 2, 4, 4);
+
+  /// The text metrics used for painting, without the colour.
+  static TextStyle textStyle(double fontSize) => TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.3,
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final bgBase = backgroundColor ?? theme.scaffoldBackgroundColor;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: padding,
       decoration: BoxDecoration(
         color: bgBase.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(4),
@@ -56,18 +69,18 @@ class CountdownDisplay extends StatelessWidget {
         ],
       ),
       child: Text(
-        _format(remaining),
-        style: TextStyle(
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
-          color: color ?? _color(remaining, mode, theme),
-          letterSpacing: 0.3,
-        ),
+        format(remaining),
+        style: textStyle(fontSize)
+            .copyWith(color: color ?? _color(remaining, mode, theme)),
       ),
     );
   }
 
-  static String _format(Duration d) {
+  /// Whole hours the formatter shows for [d] (it rounds minutes up).
+  static int displayHours(Duration d) =>
+      d.inSeconds < 60 ? 0 : (d.inSeconds / 60.0).ceil() ~/ 60;
+
+  static String format(Duration d) {
     if (d <= Duration.zero) return 'now';
     if (d.inSeconds < 60) return '${d.inSeconds}s';
 

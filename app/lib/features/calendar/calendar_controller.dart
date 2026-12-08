@@ -1,43 +1,65 @@
-// Manages the calendar event polling loop and event stream.
-//
-// TLDR:
-// Overview: A controller that periodically fetches events and exposes them via a Stream.
-// Problem: Need to decouple the polling logic from the UI.
-// Solution: Implements a StreamController with a 5-minute Timer loop.
-// Breaking Changes: No.
-//
-// ---------------------------------------------------------------------------
+// Owns account-scoped calendar knowledge, polling and bounded refresh attempts.
+// Logical deadlines fence publication; raw requests retain app-session permits.
 
 import 'dart:async';
+
 import 'package:logging/logging.dart';
 
 import '../../core/settings/settings_service.dart';
 import 'calendar_event.dart';
+import 'calendar_fetch_budget.dart';
 import 'calendar_service.dart';
+import 'schedule_snapshot.dart';
 
 class CalendarController {
-  static final _log = Logger('CalendarController');
-  CalendarController(CalendarService service,
-      {SettingsService? settingsService})
-      : _service = service,
-        _settingsService = settingsService;
+  CalendarController(this._service,
+      {SettingsService? settingsService,
+      CalendarFetchBudget? fetchBudget,
+      Object? accountEpoch,
+      DateTime Function()? now,
+      Duration Function()? elapsed,
+      this.sourceTimeout = const Duration(seconds: 15)})
+      : _settingsService = settingsService,
+        _fetchBudget = fetchBudget ?? CalendarFetchBudget(),
+        accountEpoch = accountEpoch ?? Object(),
+        _now = now ?? DateTime.now,
+        _elapsed = elapsed ?? _monotonicClock() {
+    _coverage = ScheduleCoverage.forTime(_now());
+    _sources = {
+      for (final id in _selectedIds()) id: CalendarSourceSnapshot(sourceId: id)
+    };
+    _snapshot = _buildSnapshot();
+    _settingsService?.addListener(_onSettingsChanged);
+  }
 
+  static final _log = Logger('CalendarController');
   final CalendarService _service;
   final SettingsService? _settingsService;
-  final _eventsController = StreamController<List<CalendarEvent>>.broadcast();
+  final CalendarFetchBudget _fetchBudget;
+  final Object accountEpoch;
+  final DateTime Function() _now;
+  final Duration Function() _elapsed;
+  final Duration sourceTimeout;
+  final _snapshotsController = StreamController<ScheduleSnapshot>.broadcast();
+  final _attempts = <String, _CalendarAttempt>{};
+  late Map<String, CalendarSourceSnapshot> _sources;
+  late ScheduleCoverage _coverage;
+  late ScheduleSnapshot _snapshot;
   Timer? _pollTimer;
-  List<CalendarEvent>? _lastEvents;
   Future<void>? _inFlightFetch;
+  int _generation = 0;
+  int _revision = 0;
+  int _nextAttempt = 0;
+  int _admissionCursor = 0;
+  bool _disposed = false;
+  bool _hasRequested = false;
 
   CalendarService get service => _service;
-  Stream<List<CalendarEvent>> get events => _eventsController.stream;
+  Stream<ScheduleSnapshot> get snapshots => _snapshotsController.stream;
+  ScheduleSnapshot get snapshot => _snapshot;
 
-  /// Returns the last emitted events, or null if no fetch has completed yet.
-  List<CalendarEvent>? get lastEvents => _lastEvents;
-
-  /// Starts the polling loop.
   Future<void> start() async {
-    _log.fine('CalendarController.start() called.');
+    if (_disposed) return;
     unawaited(_scheduleFetch());
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
@@ -46,82 +68,177 @@ class CalendarController {
     );
   }
 
-  /// Stops the polling loop.
   void stop() {
     _pollTimer?.cancel();
     _pollTimer = null;
   }
 
-  /// Manually triggers a refresh of the calendar events, bypassing the cache.
-  Future<void> refresh() => _scheduleFetch(forceRefresh: true);
+  Future<void> refresh() => _scheduleFetch();
 
-  Future<void> _scheduleFetch({bool forceRefresh = false}) {
-    final inFlight = _inFlightFetch;
-    if (inFlight != null) {
-      _log.fine(
-          'CalendarController._fetch() already in flight; ignoring request forceRefresh=$forceRefresh');
-      return inFlight;
+  List<String> _selectedIds() =>
+      {'primary', ...?_settingsService?.current.selectedCalendarIds}.toList();
+
+  void _onSettingsChanged() {
+    if (_disposed) return;
+    if (_synchronizeScope() && _hasRequested) unawaited(_scheduleFetch());
+  }
+
+  bool _synchronizeScope() {
+    final ids = _selectedIds();
+    final coverage = ScheduleCoverage.forTime(_now());
+    if (coverage == _coverage &&
+        ids.length == _sources.length &&
+        List.generate(ids.length, (i) => ids[i] == _sources.keys.elementAt(i))
+            .every((same) => same)) {
+      return false;
     }
+    _retireAttempts();
+    _generation++;
+    _coverage = coverage;
+    _sources = {
+      for (final id in ids)
+        id: (_sources[id] ?? CalendarSourceSnapshot(sourceId: id))
+            .settled(CalendarRefreshOutcome.unknown),
+    };
+    _inFlightFetch = null;
+    _publish();
+    return true;
+  }
 
-    final fetch = _fetchOnce(forceRefresh: forceRefresh).whenComplete(() {
-      _inFlightFetch = null;
+  Future<void> _scheduleFetch() {
+    if (_disposed) return Future<void>.value();
+    _hasRequested = true;
+    _synchronizeScope();
+    final active = _inFlightFetch;
+    if (active != null) return active;
+    final generation = _generation;
+    final cycle = _startCycle(generation);
+    late final Future<void> tracked;
+    tracked = cycle.whenComplete(() {
+      if (identical(_inFlightFetch, tracked)) _inFlightFetch = null;
     });
-    _inFlightFetch = fetch;
-    return fetch;
+    _inFlightFetch = tracked;
+    return tracked;
   }
 
-  Future<void> _fetchOnce({bool forceRefresh = false}) async {
-    _log.fine(
-        'CalendarController._fetch() started (forceRefresh: $forceRefresh)');
-    try {
-      final selectedIds =
-          _settingsService?.current.selectedCalendarIds ?? const [];
-
-      // Always include 'primary' to ensure we get account-wide @tasks.
-      final Set<String> idsToFetch = {
-        'primary',
-        ...selectedIds,
-      };
-      _log.fine('Fetching ${idsToFetch.length} configured calendars');
-
-      final results = <List<CalendarEvent>>[];
-      for (final id in idsToFetch) {
-        try {
-          final events = await _service.fetchEvents(id);
-          _log.fine('Fetched configured calendar: ${events.length} events');
-          results.add(events);
-        } catch (_) {
-          _log.warning('Configured calendar fetch failed');
-          results.add(<CalendarEvent>[]);
-        }
+  Future<void> _startCycle(int generation) async {
+    final ids = _sources.keys.toList();
+    final waits = <Future<void>>[];
+    final offset = _admissionCursor % ids.length;
+    _admissionCursor = (offset + CalendarFetchBudget.totalLimit) % ids.length;
+    // Rotate scarce raw admission, while the source map keeps publication order.
+    for (var i = 0; i < ids.length; i++) {
+      final id = ids[(offset + i) % ids.length];
+      final attempt = _CalendarAttempt(
+          ++_nextAttempt, generation, _coverage, _elapsed() + sourceTimeout);
+      _sources[id] = _sources[id]!.attempting(attempt.id);
+      final permit = _fetchBudget.tryAcquire(accountEpoch, id);
+      if (permit == null) {
+        _sources[id] =
+            _sources[id]!.settled(CalendarRefreshOutcome.unavailable);
+        continue;
       }
-
-      final allEvents = results.expand((e) => e).toList();
-      final deduped = _dedup(allEvents);
-      _log.fine(
-          'Fetch complete. Found ${allEvents.length} events (${deduped.length} deduped).');
-
-      _lastEvents = deduped;
-      _eventsController.add(deduped);
-      _log.fine('Emitted events to stream.');
-    } catch (_) {
-      // S5-FIX: If the first fetch fails, emit an empty list to unblock the UI.
-      if (_lastEvents == null) {
-        _log.fine('Initial fetch failed. Emitting empty list to unblock UI.');
-        _lastEvents = [];
-        _eventsController.add([]);
-      }
-      _log.fine('Fetch failed');
+      _attempts[id] = attempt;
+      waits.add(attempt.done.future);
+      attempt.timer = Timer(sourceTimeout, () {
+        _finishAttempt(id, attempt, CalendarRefreshOutcome.deadline);
+      });
+      // Install both raw completion handlers immediately. Logical expiry or
+      // owner disposal never cancels OAuth transport or returns these permits.
+      final raw = Future<List<CalendarEvent>>.sync(
+          () => _service.fetchEvents(id, coverage: attempt.coverage));
+      unawaited(raw.then<void>((events) {
+        permit.release();
+        _finishAttempt(id, attempt, CalendarRefreshOutcome.success, events);
+      }, onError: (Object error, StackTrace stack) {
+        permit.release();
+        _log.warning('Configured calendar fetch failed');
+        _finishAttempt(id, attempt, CalendarRefreshOutcome.failed);
+      }));
     }
+    _publish();
+    await Future.wait(waits);
   }
 
-  static List<CalendarEvent> _dedup(List<CalendarEvent> events) {
-    final seen = <String>{};
-    return events.where((e) => seen.add(e.id)).toList();
+  void _finishAttempt(
+      String id, _CalendarAttempt attempt, CalendarRefreshOutcome outcome,
+      [List<CalendarEvent>? events]) {
+    if (_disposed ||
+        attempt.generation != _generation ||
+        !identical(_attempts[id], attempt) ||
+        _sources[id]?.latestAttempt != attempt.id) {
+      return;
+    }
+    _attempts.remove(id);
+    attempt.timer?.cancel();
+    // A completion microtask may run before an overdue timer's event. Expiry
+    // depends on elapsed time, never callback order or appointment wall time.
+    if (_elapsed() >= attempt.expiresAt) {
+      outcome = CalendarRefreshOutcome.deadline;
+    }
+    if (outcome == CalendarRefreshOutcome.success) {
+      _sources[id] = CalendarSourceSnapshot(
+        sourceId: id,
+        lastGoodEvents: events!,
+        lastGoodCoverage: attempt.coverage,
+        lastSuccess: _now(),
+        latestAttempt: attempt.id,
+        outcome: outcome,
+      );
+    } else {
+      _sources[id] = _sources[id]!.settled(outcome);
+    }
+    _publish();
+    attempt.done.complete();
+  }
+
+  ScheduleSnapshot _buildSnapshot() => ScheduleSnapshot(
+        accountEpoch: accountEpoch,
+        generation: _generation,
+        revision: _revision,
+        coverage: _coverage,
+        sources: _sources,
+      );
+
+  void _publish() {
+    _revision++;
+    _snapshot = _buildSnapshot();
+    _snapshotsController.add(_snapshot);
+  }
+
+  void _retireAttempts() {
+    for (final attempt in _attempts.values) {
+      attempt.timer?.cancel();
+      attempt.done.complete();
+    }
+    _attempts.clear();
   }
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     stop();
-    unawaited(_eventsController.close());
+    _settingsService?.removeListener(_onSettingsChanged);
+    _retireAttempts();
+    _generation++;
+    _sources = {};
+    _revision++;
+    _snapshot = _buildSnapshot();
+    unawaited(_snapshotsController.close());
   }
+
+  static Duration Function() _monotonicClock() {
+    final stopwatch = Stopwatch()..start();
+    return () => stopwatch.elapsed;
+  }
+}
+
+class _CalendarAttempt {
+  _CalendarAttempt(this.id, this.generation, this.coverage, this.expiresAt);
+  final int id;
+  final int generation;
+  final ScheduleCoverage coverage;
+  final Duration expiresAt;
+  final done = Completer<void>();
+  Timer? timer;
 }

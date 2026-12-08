@@ -1,58 +1,27 @@
-# Smith Agent State — Sprint F-33 (Countdown Swing)
+# Smith Agent State — F-35 Reliability
 
 ## Context
-- Gate review: `docs/sprints/F-33/F33_SMITH_GATE_2026-10-02.md` — APPROVED after AC-9
-  (OS reduce-motion). `enableAnimations` is test-only; users had no motion opt-out.
+- F-35 Phase4 UX APPROVE bounded contract in FRESHNESS_LAYOUT_DECISION.md after reading build/f35-mini-fit-red.out and viewing all3 f35-mini-urgent-{11,15,22}-before.png. Ahem test glyphs+rectangles confirm30s3× existing overflow/overlap show x13..37 atall3fonts, not native/production-font legibility. Approved mini-only urgency cap: largest entire paddedpaint+±2px shake scale fitting available rectangle excluding controlhits/focus; retain1.5f base/requested3×wherefits/neverbelow1×/full unchanged. CurrentnativeW/H unchanged. Newcontrolandlongbase fit still unproved; exactrectangles then separate lead+Smith sizing decision ifnecessary.
+- Details approved existingcontroller show→expand only: truthful entryfailure, readable scrollable sourcefacts/Close/Retry, ownedclosereturn with lateruserintent precedence, truthful restorefailure/focusreturn. DirectnamedminiRetry must have pointer+Tab/Enter/Space independentofdetails/show/mute/nativeplacement. Morpheus final technical contract owns FRESHNESS_LAYOUT_LEAD.md; no source/tests/build/runtime/git actions bySmith.
+- Conductor opened Phase4 after all Phase3 gates (full667PASS/5macOS skips/lintPASS, Trin11PASS, Switch no blockers, Morpheus approval). `FRESHNESS_LAYOUT_DECISION.md` is DRAFT ONLY pending Neo unchanged-layout rendered paint/hit/font/screenshots; no fit or UI acceptance. Parent flags existing urgent mini countdown may exceed height before freshness. Preferred conditional UX fix is mini-only fit-bound urgency enlargement preserving1.5f base font/timing and semantics, or explicit mini sizing if base text+controls cannot fit; exact choice requires proof and Morpheus+Smith.
+- Details cannot be an ordinary Flutter dialog clipped to45/55/72.5px native surface. Draft requires explicit expanded details entry/failure/Close return semantics through approved native route, plus direct pointer/keyboard calendar retry independent of enlargement/placement; exact targets await measured bounds. No code/tests/build/runtime/git/scans/subagents in this consultation. Frozen warning limitation remains.
+- F-35 bounded Phase4 preflight recorded in `docs/sprints/F-35-reliability/FRESHNESS_UX_PREFLIGHT.md`; Phase4 remains closed while Neo owns Phase3. Derived mini bounds W=9f+70/H=2.5f+17.5: f11=169×45, f15=205×55, f22=268×72.5. Mini countdown font1.5f, urgent3× with ±2px shake. No mini refresh exists today. Full toolbar clearance uses fixed three-button estimate despite optional display indicator; freshness needs measured reservation.
+- Conductor agrees mini meaningful persistent state icon + full semantic status/keyboard details/calendar-only retry is sufficient where text competes. Preserve countdown/show-hit areas and prove actual painted/hit bounds; no claimed fit yet. Any wider mini/native geometry is explicit Morpheus+Smith Phase4 UX decision. Retry independent of native placement; frozen strip can hide warning. No source/tests/build/runtime/git actions in this preflight; only owned doc/state and bobp chat/derived diagram.
+- F-35 Phase1 narrow visual reference correction APPROVE: `docs/sprints/F-35-reliability/BASELINE_VISUAL_GATE.md`. Inspected final actual/master/isolatedDiff for hover+mini; outer geometry/control state unchanged, differences text-heavy. Neo reports semantic hover rect(80,47,width400)/identity and mini show-only/untilNext38min assertions PASS. Historical pixel diffs recur (hover10421, mini534); original SDK/font provenance remains unknown. Approved actual hashes recorded; no real-font/native legibility claim.
+- F-35 Gate 2 planning APPROVE: `docs/sprints/F-35-reliability/ARCHITECTURE_GATE.md`; ARCH BOUND/FLOW/FAIL/USER/DECS/FEAS all PASS. Gate 1 remains approved in STORY_GATE.md. No runtime/tests/build/native actions or unattended-use approval.
+- Architecture has one StripController intent owner and WindowService native lane. Raw native timeout quarantines until drain; no cancellation/physical-presentation claim. Scoped snapshots reject retired account/source/coverage and older attempts; retained data preserves original success facts.
+- Proposed text/semantic freshness, keyboard details and retry are acceptable for implementation. Phase C actual layout/accessibility review remains required; status must not obscure countdown/show-hide. No new alarm/age threshold, persistence, restart, sounds/services or catch-up policy.
+- Baseline historically 622 pass, 5 skips, 2 golden failures; full green suite/lint required before extraction. Actual local debug/release/native/GTK A-B, coordinated sleep/wake and soak evidence remains pending. Initiating native-freeze cause unproven. Current app PID 237798 must stay untouched.
+- Shared uncommitted work preserved: other persona states/chat; strip_controller.dart, window_service.dart, main.dart, Linux runner, Flatpak manifest; untracked logging/tests/dist, DOMAIN/SDLC/incident/review/sprint documents. Neo currently owns golden fixture/reference repair. Smith edited only owned gate documents and Smith state, plus bobp chat/derived diagram. No commit/deploy/install/publication authorization.
+- Prior F-33 gate `docs/sprints/F-33/F33_SMITH_GATE_2026-10-02.md` approved OS reduce-motion AC-9; enableAnimations is test-only. Prior live probes remain outstanding.
 
 ## Current Task
-**Status:** Done (gate).
+- **Status:** Complete (100%) — Stage 3 `C.3` `*user test F-35` complete (`PHASE12_UAT_RESULTS.md` + `L-007` review).
+- **UAT & UX Review:** Approved Phase 1 (`BASELINE_VISUAL_GATE.md`), Phase 4 (`PHASE4_VISUAL_GATE.md`: `2`-control mini fit `kMiniFixedAllocation=102`, calendar-only refresh, Send-to-Back placement/UX reset), Phase 10 (`UAT_PLAN.md`), and Phase 12 (`PHASE12_UAT_RESULTS.md`: isolated `66s` release & debug headless `mutter` Xwayland runs confirming `DOCK`/`55px` strut, steady `10s` paints, zero `[ERR]`/`[WRN]`). Kept unattended reliability sign-off strictly **`PENDING`** user-scheduled `20` sleep/wake cycles & `48h` soak per `F35-06 AC6`.
+- **LESSON Rubric (`docs/LESSONS.md#L-007`):** `WHEN=PASS WHAT=PASS RULE=PASS CAUSE=PASS PLACE=PASS`.
 
 ## Next Steps
-- REQUIRED at `*impl` Phase C: `*user test` on running app — 3x glyph legibility
-  over event labels, hover cancel feel, resume cat-and-mouse (OQ-F33-1).
+- Post `@all *sprint retro` (`C.4` Mouse sprint log + retro -> Cypher `*pm review F-35`).
+- Preserve `PID 237798`, `/home/drusifer/.config/happening/`, `flatpak/works.gs.happening.yml`, and local-first non-publish policy.
 
----
-
-# Agent State Template
-
-Agents *must* use this for keeping their `state.md` file organized. One file, three sections — this is the only state a persona writes on exit and reads on entry.
-
-## Context
-> ## Recent Decisions
->
-> ## Key Findings
-> - {WHAT}:
->   - {WHY}
->
-> ## Important Notes
-> {EXTENSIVE Notes}
-
-## Current Task
-**Status:** Not started
-**Assigned to:** N/A
-**Started:** N/A
-
-### Task Description
-No active task
-
-### Progress
-- [ ] Not started
-
-### Blockers
-None
-
-### Oracle Consultations
-None yet
-
-## Next Steps
-### Immediate Next Action
-None planned
-
-### Waiting On
-None
-
-### Planned Work
-- [ ] No planned work
-
----
-*Last updated: [timestamp]*
+*Last updated: 2026-12-05*

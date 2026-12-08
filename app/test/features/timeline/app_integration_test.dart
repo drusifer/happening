@@ -17,8 +17,11 @@ import 'package:happening/features/auth/auth_service.dart';
 import 'package:happening/features/calendar/calendar_controller.dart';
 import 'package:happening/features/calendar/calendar_event.dart';
 import 'package:happening/features/calendar/calendar_service.dart';
+import 'package:happening/features/calendar/schedule_snapshot.dart';
 import 'package:happening/features/timeline/timeline_strip.dart';
 import 'package:mockito/mockito.dart';
+
+import '../../support/schedule_fixtures.dart';
 
 class _FakeWindowManager extends Mock implements WindowAdapter {}
 
@@ -108,42 +111,66 @@ class _FakeClock extends ClockService {
   @override
   DateTime get now => fixedTime;
   @override
-  Stream<DateTime> get tick1s => Stream.value(fixedTime);
+  Stream<DateTime> get tick1s => Stream.value(fixedTime).asBroadcastStream();
   @override
-  Stream<DateTime> get tick10s => Stream.value(fixedTime);
+  Stream<DateTime> get tick10s => Stream.value(fixedTime).asBroadcastStream();
 }
 
 class _MockService implements CalendarService {
   @override
-  Future<List<CalendarEvent>> fetchEvents(String calendarId) async => [];
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+          {ScheduleCoverage? coverage}) async =>
+      [];
   @override
   Future<List<CalendarMeta>> fetchCalendarList() async => [];
   @override
   Future<List<CalendarEvent>> fetchTodayEvents() async => [];
 }
 
+class _SelectionService extends _MockService {
+  _SelectionService(this.event);
+  final CalendarEvent event;
+  @override
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+      {ScheduleCoverage? coverage}) async {
+    if (calendarId == 'primary') throw StateError('primary unavailable');
+    return [event];
+  }
+}
+
 class _FakeCalendarController extends CalendarController {
-  _FakeCalendarController(super.service, {super.settingsService});
+  _FakeCalendarController(super.service, {super.settingsService}) {
+    _last = scheduleFixture([], accountEpoch: accountEpoch);
+  }
 
-  final _streamController = StreamController<List<CalendarEvent>>.broadcast();
+  final _streamController = StreamController<ScheduleSnapshot>.broadcast();
+  bool disposed = false;
+  int starts = 0;
+  ScheduleSnapshot? _last;
 
   @override
-  Stream<List<CalendarEvent>> get events => _streamController.stream;
+  Stream<ScheduleSnapshot> get snapshots => _streamController.stream;
 
   @override
-  List<CalendarEvent>? get lastEvents => [];
+  ScheduleSnapshot get snapshot => _last ?? super.snapshot;
 
   @override
   Future<void> start() async {
+    starts++;
     return;
   }
 
   void emit(List<CalendarEvent> evs) {
-    _streamController.add(evs);
+    _last = scheduleFixture(evs,
+        accountEpoch: accountEpoch, revision: snapshot.revision + 1);
+    _streamController.add(_last!);
   }
 
   @override
   void dispose() {
+    if (disposed) return;
+    disposed = true;
+    _last = null;
     unawaited(_streamController.close());
     super.dispose();
   }
@@ -153,6 +180,9 @@ class _FakeAuthService implements AuthService {
   _FakeAuthService({required this.shouldRestore});
   final bool shouldRestore;
   bool signedIn = false;
+  Completer<bool>? restoreDelay;
+  Completer<bool>? signInDelay;
+  Completer<void>? signOutDelay;
 
   @override
   bool get isSignedIn => signedIn || shouldRestore;
@@ -162,11 +192,13 @@ class _FakeAuthService implements AuthService {
 
   @override
   Future<bool> tryRestore() async {
+    if (restoreDelay != null) return restoreDelay!.future;
     return shouldRestore;
   }
 
   @override
   Future<bool> signIn() async {
+    if (signInDelay != null) return signInDelay!.future;
     signedIn = true;
     return true;
   }
@@ -179,6 +211,7 @@ class _FakeAuthService implements AuthService {
   @override
   Future<void> signOut() async {
     signedIn = false;
+    await signOutDelay?.future;
   }
 }
 
@@ -230,6 +263,205 @@ void main() {
       await svc.initialize();
       return svc;
     }
+
+    testWidgets(
+        'sign-out clears account publication before auth cleanup awaits',
+        (tester) async {
+      _wideScreen(tester);
+      final displaySvc = await mkSvc([display('a', primary: true)]);
+      final auth = _FakeAuthService(shouldRestore: true)
+        ..signOutDelay = Completer<void>();
+      await tester.pumpWidget(HappeningApp(
+        settingsService: fakeSettings,
+        windowService: _FakeWindowService(displayService: displaySvc),
+        displayService: displaySvc,
+        authServiceOverride: auth,
+        calendarControllerOverride: fakeCalendar,
+        clockServiceOverride: fakeClock,
+        enableAnimations: false,
+      ));
+      await tester.pumpAndSettle();
+      fakeCalendar.emit([
+        CalendarEvent(
+            id: 'account-A',
+            title: 'Account A',
+            startTime: fakeClock.now,
+            endTime: fakeClock.now.add(const Duration(hours: 1)),
+            color: Colors.blue,
+            calendarEventUrl: null,
+            videoCallUrl: null),
+      ]);
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<TimelineStrip>(find.byType(TimelineStrip))
+              .events
+              .single
+              .id,
+          'account-A');
+      final oldStrip = tester.widget<TimelineStrip>(find.byType(TimelineStrip));
+      oldStrip.onSignOut();
+      expect(fakeCalendar.disposed, isTrue);
+      expect(fakeCalendar.snapshot.hasKnowledge, isFalse);
+      expect(auth.signOutDelay!.isCompleted, isFalse);
+      await tester.pump();
+      expect(tester.widget<TimelineStrip>(find.byType(TimelineStrip)).events,
+          isEmpty);
+      auth.signOutDelay!.complete();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'removing last known source clears events without resetting hidden strip',
+        (tester) async {
+      _wideScreen(tester);
+      final displaySvc = await mkSvc([display('a', primary: true)]);
+      await fakeSettings.update(
+          fakeSettings.current.copyWith(selectedCalendarIds: ['secondary']));
+      final calendar = CalendarController(
+          _SelectionService(CalendarEvent(
+            id: 'removed-account-source',
+            title: 'Secondary appointment',
+            startTime: fakeClock.now,
+            endTime: fakeClock.now.add(const Duration(hours: 1)),
+            color: Colors.blue,
+            calendarEventUrl: null,
+            videoCallUrl: null,
+          )),
+          settingsService: fakeSettings);
+      addTearDown(calendar.dispose);
+      await tester.pumpWidget(HappeningApp(
+        settingsService: fakeSettings,
+        windowService: _FakeWindowService(displayService: displaySvc),
+        displayService: displaySvc,
+        authServiceOverride: _FakeAuthService(shouldRestore: true),
+        calendarControllerOverride: calendar,
+        clockServiceOverride: fakeClock,
+        enableAnimations: false,
+      ));
+      await tester.pumpAndSettle();
+      final stripState = tester.state(find.byType(TimelineStrip));
+      expect(
+          tester
+              .widget<TimelineStrip>(find.byType(TimelineStrip))
+              .events
+              .single
+              .id,
+          'removed-account-source');
+      await tester.tap(find.byIcon(Icons.arrow_left));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+      await fakeSettings
+          .update(fakeSettings.current.copyWith(selectedCalendarIds: []));
+      expect(calendar.snapshot.hasKnowledge, isFalse);
+      await tester.pumpAndSettle();
+      final strip = tester.widget<TimelineStrip>(find.byType(TimelineStrip));
+      expect(strip.events, isEmpty);
+      expect(strip.isLoading, isFalse);
+      expect(calendar.snapshot.successfullyEmpty, isFalse);
+      expect(tester.state(find.byType(TimelineStrip)), same(stripState));
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+        'app retains last-good events across partial failure and refreshes calendars',
+        (tester) async {
+      _wideScreen(tester);
+      final displaySvc = await mkSvc([display('a', primary: true)]);
+      await fakeSettings.update(
+          fakeSettings.current.copyWith(selectedCalendarIds: ['secondary']));
+      final service = _SelectionService(CalendarEvent(
+        id: 'kept',
+        title: 'Kept appointment',
+        startTime: fakeClock.now,
+        endTime: fakeClock.now.add(const Duration(hours: 1)),
+        color: Colors.blue,
+        calendarEventUrl: null,
+        videoCallUrl: null,
+      ));
+      final calendar =
+          CalendarController(service, settingsService: fakeSettings);
+      addTearDown(calendar.dispose);
+      await tester.pumpWidget(HappeningApp(
+        settingsService: fakeSettings,
+        windowService: _FakeWindowService(displayService: displaySvc),
+        displayService: displaySvc,
+        authServiceOverride: _FakeAuthService(shouldRestore: true),
+        calendarControllerOverride: calendar,
+        clockServiceOverride: fakeClock,
+        enableAnimations: false,
+      ));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<TimelineStrip>(find.byType(TimelineStrip))
+              .events
+              .single
+              .id,
+          'kept');
+      expect(find.textContaining('primary unavailable'), findsNothing);
+
+      final revision = calendar.snapshot.revision;
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pumpAndSettle();
+      expect(calendar.snapshot.revision, greaterThan(revision));
+      expect(calendar.snapshot.events.single.id, 'kept');
+      expect(find.textContaining('primary unavailable'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('late sign-in result cannot revive a retired account epoch',
+        (tester) async {
+      _wideScreen(tester);
+      final displaySvc = await mkSvc([display('a', primary: true)]);
+      final auth = _FakeAuthService(shouldRestore: false)
+        ..signInDelay = Completer<bool>();
+      await tester.pumpWidget(HappeningApp(
+        settingsService: fakeSettings,
+        windowService: _FakeWindowService(displayService: displaySvc),
+        displayService: displaySvc,
+        authServiceOverride: auth,
+        calendarControllerOverride: fakeCalendar,
+        clockServiceOverride: fakeClock,
+        enableAnimations: false,
+      ));
+      await tester.pumpAndSettle();
+      tester.widget<TimelineStrip>(find.byType(TimelineStrip)).onSignIn!();
+      await tester.pump();
+      tester.widget<TimelineStrip>(find.byType(TimelineStrip)).onSignOut();
+      await tester.pump();
+      auth.signInDelay!.complete(true);
+      await tester.pumpAndSettle();
+      final strip = tester.widget<TimelineStrip>(find.byType(TimelineStrip));
+      expect(fakeCalendar.starts, 0);
+      expect(strip.onSignIn, isNotNull);
+      expect(strip.events, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('late restored auth after app disposal cannot start calendar',
+        (tester) async {
+      _wideScreen(tester);
+      final displaySvc = await mkSvc([display('a', primary: true)]);
+      final auth = _FakeAuthService(shouldRestore: true)
+        ..restoreDelay = Completer<bool>();
+      await tester.pumpWidget(HappeningApp(
+        settingsService: fakeSettings,
+        windowService: _FakeWindowService(displayService: displaySvc),
+        displayService: displaySvc,
+        authServiceOverride: auth,
+        calendarControllerOverride: fakeCalendar,
+        clockServiceOverride: fakeClock,
+        enableAnimations: false,
+      ));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      auth.restoreDelay!.complete(true);
+      await tester.pump();
+      expect(fakeCalendar.starts, 0);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('authenticated view shows Display section in SettingsPanel',
         (tester) async {

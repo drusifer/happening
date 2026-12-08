@@ -4,6 +4,7 @@
 //
 // Replays the two read sequences logged on 2026-12-02 10:38:35 and 10:39:14
 // (font 16 -> collapsed 57.5, dpr 2).
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -375,9 +376,11 @@ void main() {
 
       wm.change([_laptop], transient: [unplugTransient]);
       await wait(20);
-      await controller.expand();
+      final expanding = controller.expand();
+      await wait(20);
       expect(dock.heights, isEmpty, reason: 'strut stays released');
 
+      await expanding;
       await wait();
       expect(dock.heights.toSet(), {185});
     });
@@ -486,5 +489,79 @@ void main() {
       expect(log.where((e) => e.startsWith('dock')), isEmpty);
       expect(wm.strutPx, isNull);
     });
+
+    test(
+        'didChangeMetrics and mode changes during undock cannot dock or run a second mutator',
+        () async {
+      await start([_dp1], interval: const Duration(milliseconds: 40));
+      final undockGate = Completer<void>();
+      final trackingDock = _GatedDock(wm, log, undockGate);
+      final gatedSvc = LinuxWindowService(
+        windowManager: mockWM,
+        displayService: displayService,
+        linuxDockWindowManager: trackingDock,
+        workAreaPollInterval: const Duration(milliseconds: 20),
+        workAreaTimeout: const Duration(milliseconds: 100),
+      );
+      addTearDown(gatedSvc.dispose);
+      await gatedSvc.initialize(
+          initialFontSizePx: 16, initialWindowMode: WindowMode.reserved);
+      log.clear();
+      trackingDock.heights.clear();
+
+      wm.change([_dp3]);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(trackingDock.inUndock, isTrue);
+
+      // Fire metrics and a mode/state submission while undock is paused.
+      gatedSvc.didChangeMetrics();
+      gatedSvc.didChangeMetrics();
+      final modeFuture = gatedSvc.setWindowMode(WindowMode.overlay);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(trackingDock.heights, isEmpty,
+          reason: 'metrics during undock must never dock');
+      expect(trackingDock.maxConcurrentOps, 1,
+          reason: 'sole lane allows at most 1 mutator during undock');
+
+      undockGate.complete();
+      await modeFuture;
+      await wait(200);
+      expect(trackingDock.maxConcurrentOps, 1);
+    });
   });
+}
+
+class _GatedDock extends _Dock {
+  _GatedDock(super.wm, super.log, this.undockGate);
+  final Completer<void> undockGate;
+  bool inUndock = false;
+  int _activeOps = 0;
+  int maxConcurrentOps = 0;
+
+  @override
+  Future<void> dock({required int height}) async {
+    _activeOps++;
+    maxConcurrentOps = max(maxConcurrentOps, _activeOps);
+    try {
+      await super.dock(height: height);
+    } finally {
+      _activeOps--;
+    }
+  }
+
+  @override
+  Future<void> undock() async {
+    _activeOps++;
+    maxConcurrentOps = max(maxConcurrentOps, _activeOps);
+    inUndock = true;
+    try {
+      if (!undockGate.isCompleted) await undockGate.future;
+      await super.undock();
+    } finally {
+      inUndock = false;
+      _activeOps--;
+    }
+  }
 }

@@ -1,16 +1,17 @@
-# Oracle Agent State — DEC-011 Linux Send-to-Back record
+# Oracle Agent State — F-35 Reliability Closeout (`C.2` groom)
 
 ## Context
-- 2026-10-09: Neo asked why Linux sendToBack uses xdotool+python instead of native lower. NO record existed (docs, lessons, decisions, chat archive). Commit d6eb9c7 (2026-05-15) added it undocumented.
-- Drew stated: native approach was tried, hit Wayland issues, hence xdotool. Specifics of the Wayland failure are still unrecorded.
-- Recorded DEC-011 (docs/DECISIONS.md), a lesson (docs/LESSONS.md), and corrected ARCH.md section 6 + AOQ-11.
-- Standing rule: do not replace xdotool/XLowerWindow with a native lower without Drew's sign-off.
-- Earlier (2026-10-01): DEC-010 F-32 audio countdown recorded; USER_GUIDE section 6 updated.
+- F-35 Reliability Sprint Phases 1–12 local execution complete (`730 PASS / 5 macOS OAuth skips / 0 FAIL`, lint exit `0`, isolated `66s` release/debug `mutter` Xwayland UAT `PASS`, Phase 11 spike `my_application.cc` toggle cleanly reverted, clean `build-linux-clean.out` verified). User-scheduled real-hardware sleep/wake (`20` cycles) and `48h` soak remain **`PENDING`**.
+- **SDLC Check (`docs/SDLC.md`):** Updated by Tank (`C.1`, `Last verified: 2026-12-05`). Oracle checked `SDLC` rubric: `TRUE=PASS WHOLE=PASS CLEAN=PASS CLASS=PASS CHECK=PASS GAPS=PASS`.
+- **Finding Check (`docs/sprints/F-35-reliability/NATIVE_FINDING.md`):** Oracle checked `FINDING` rubric: `PASS` across all criteria (objective/hypothesis, separated observations/alternatives, owner actions, explicit removal of temporary `my_application.cc` spike code).
+- **Lessons (`docs/LESSONS.md`):** Recorded `L-007` ("Advancing Dart frame counts or setter Futures never prove native pixels rendered") checked against `LESSON` rubric (`WHEN/WHAT/RULE/CAUSE/PLACE`).
+- **Groomed Docs:** Updated `docs/DOMAIN.md`, `docs/TIMELINE_RELIABILITY_REVIEW.md`, and `docs/FREEZE_DIAGNOSTICS.md` to reflect F-35 implemented scope (`R1–R4`, partial `R6`) vs open follow-on protection gaps (`R5` out-of-band health alerting & `CountdownController` extraction, missing `app/integration_test/`) and `PENDING` hardware sleep/soak.
 
 ## Current Task
-DEC-011 recording: DONE.
+Stage 3 `C.2` (`*ora groom`) & `C.6` (`*ora report F35`): DONE (`agents/chat_archive/CHAT_F35.*` created after Cypher `C.5` decision).
 
 ## Next Steps
-- If Drew recalls the specific Wayland failure, add it to DEC-011 Context.
-- USER_GUIDE / README Linux requirements do not yet list xdotool - update when asked.
-- Flatpak/snap do not bundle xdotool - flag to Tank/Neo if Drew wants it packaged.
+- Wait for user-scheduled hardware sleep/wake (`20` cycles), `1,000` transition stress, and `48h` soak (`UAT-F35-05`), plus follow-on protection backlog items.
+- Preserve `PID 237798`, `/home/drusifer/.config/happening/`, `flatpak/works.gs.happening.yml`, and local-first non-publish policy.
+
+*Last updated: 2026-12-05.*

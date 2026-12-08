@@ -1,114 +1,195 @@
 import 'dart:async';
 
+import 'package:happening/core/window/request_result.dart';
 import 'package:logging/logging.dart';
 
-/// Serialises async requests into a single background loop with last-wins
-/// coalescing, so concurrent/racing requests always settle on the most
-/// recently requested value.
+/// One raw handler at a time, with one last-wins pending request.
 ///
-/// TLDR:
-/// Overview: One-slot, last-wins queue feeding a single background loop.
-/// Problem: Geometry was mutated from many call sites; overlapping async
-///          requests raced and the window settled on a stale state (BUG-A,
-///          Sprint 6). Each requester also needs to await its own completion.
-/// Solution: A generic gate (extracted from ExpansionController's inline loop):
-///           [send] coalesces into one pending slot and wakes the loop; the
-///           loop runs the handler one request at a time, newest pending wins.
-/// Breaking Changes: call [start] once after construction.
-///
-/// Idempotency contract: the handler is expected to be idempotent, since the
-/// gate may re-run the same value (e.g. a forced re-apply after a display
-/// change that keeps the logical state but changes geometry).
+/// Each accepted run has a deadline measured from submission. Supersession,
+/// timeout and disposal revoke publication rights; they cannot cancel raw work.
+/// A timed-out raw handler quarantines this gate until it actually drains.
 class AsyncGate<T> {
-  AsyncGate(this._handler);
+  AsyncGate(
+    this._handler, {
+    this.requestTimeout = const Duration(seconds: 20),
+    Duration Function()? elapsed,
+  }) : _elapsed = elapsed ?? (Stopwatch()..start()).elapsedDuration;
 
   static final _log = Logger('AsyncGate');
 
-  final Future<void> Function(T value) _handler;
+  final Future<void> Function(T value, RequestContext context) _handler;
+  final Duration requestTimeout;
+  final Duration Function() _elapsed;
 
-  _PendingRequest<T>? _queued; // next value waiting to run
-  T? _settled; // last value handed to the loop (set eagerly so in-flight
-  // sends dedup correctly)
+  _Request<T>? _queued;
+  _Request<T>? _active;
+  T? _settled;
   bool _hasSettled = false;
-
   bool _started = false;
   bool _disposed = false;
-  Completer<void> _signal = Completer();
+  bool _quarantined = false;
+  int _nextId = 0;
 
-  /// Starts the background loop. Must be called once after construction.
   void start() {
-    if (_started) return;
+    if (_started || _disposed) return;
     _started = true;
-    unawaited(_loop());
+    _drain();
   }
 
-  /// Queues [value] and returns a future that completes when its handler run
-  /// finishes (or completes immediately if deduped away).
-  ///
-  /// Dropped when [value] already matches the settled value and nothing is
-  /// queued — unless [force] is set, which guarantees at least one handler run
-  /// after the current one (used for geometry re-apply where the logical value
-  /// is unchanged but the result must be recomputed).
-  Future<void> send(T value, {bool force = false}) {
-    if (_disposed) return Future.value();
-    if (!force && _queued == null && _hasSettled && value == _settled) {
-      return Future.value();
+  Future<RequestResult> send(T value,
+      {bool force = false, Duration? remainingBudget}) {
+    if (_disposed) return _immediate(RequestStatus.disposed);
+    final budget = remainingBudget == null || remainingBudget > requestTimeout
+        ? requestTimeout
+        : remainingBudget;
+    if (budget <= Duration.zero) {
+      return _immediate(RequestStatus.failed, failure: RequestFailure.deadline);
     }
-    if (_queued != null && _queued!.value == value) {
-      return _queued!.completer.future;
+    if (_quarantined) {
+      return _immediate(RequestStatus.failed,
+          failure: RequestFailure.unavailable);
     }
-    _log.fine('send value=$value force=$force');
-    // A different value supersedes a still-pending one (last-wins). Don't leave
-    // the superseded caller's future dangling — complete it; its request was
-    // overtaken before it ran.
-    final superseded = _queued;
-    final completer = Completer<void>();
-    _queued = _PendingRequest<T>(value, completer);
-    if (superseded != null && !superseded.completer.isCompleted) {
-      superseded.completer.complete();
+    final queued = _queued;
+    if (queued != null && !queued.context.isCurrent) _expire(queued);
+    final active = _active;
+    if (active != null && _elapsed() >= active.deadline) {
+      _expire(active);
+      return _immediate(RequestStatus.failed,
+          failure: RequestFailure.unavailable);
     }
-    if (!_signal.isCompleted) _signal.complete();
-    return completer.future;
+    if (identical(_queued, queued) && queued != null && queued.value == value) {
+      return queued.done.future;
+    }
+    if (!force &&
+        _queued == null &&
+        active != null &&
+        active.value == value &&
+        active.context.isCurrent) {
+      return active.done.future;
+    }
+    if (!force &&
+        active == null &&
+        _queued == null &&
+        _hasSettled &&
+        value == _settled) {
+      return _immediate(RequestStatus.completed);
+    }
+
+    final request =
+        _Request<T>(value, ++_nextId, _elapsed() + budget, _elapsed);
+    // Invalidate immediately: A(active) -> B -> A needs a fresh A context.
+    if (active != null) _finish(active, RequestStatus.superseded);
+    if (queued != null) _finish(queued, RequestStatus.superseded);
+    _queued = request;
+    request.timer = Timer(budget, () => _expire(request));
+    _drain();
+    return request.done.future;
   }
 
-  Future<void> _loop() async {
-    while (!_disposed) {
-      await _signal.future;
-      _signal = Completer();
-      while (_queued != null && !_disposed) {
-        await _run();
-      }
-    }
-    _log.fine('loop exited');
-  }
+  Future<RequestResult> _immediate(RequestStatus status,
+          {RequestFailure? failure}) =>
+      Future.value(
+          RequestResult(status, requestId: ++_nextId, failure: failure));
 
-  Future<void> _run() async {
+  void _drain() {
+    if (!_started || _disposed || _active != null || _queued == null) return;
     final request = _queued!;
     _queued = null;
-    final value = request.value;
-    _settled = value; // eager: sends during the await dedup against this
-    _hasSettled = true;
+    _active = request;
+    // A failed/partial attempt may have changed external state; old success
+    // cannot justify deduplicating a later identical retry.
+    _hasSettled = false;
+    unawaited(_run(request));
+  }
 
+  Future<void> _run(_Request<T> request) async {
     try {
-      await _handler(value);
-      if (!request.completer.isCompleted) request.completer.complete();
-    } catch (e, st) {
-      _log.severe('handler failed value=$value', e, st);
-      if (!request.completer.isCompleted) {
-        request.completer.completeError(e, st);
+      if (request.context.isCurrent) {
+        // Attach the error handler in this turn, including synchronous throws.
+        await _handler(request.value, request.context);
+        if (request.context.isCurrent) {
+          _settled = request.value;
+          _hasSettled = true;
+          _finish(request, RequestStatus.completed);
+        } else if (!request.done.isCompleted) {
+          _expire(request);
+        }
+      } else {
+        _expire(request);
       }
+    } catch (error, stack) {
+      if (error is RequestSettlementException) {
+        _finish(request, error.result.status, failure: error.result.failure);
+      } else {
+        _log.severe('handler failed request=${request.id}', error, stack);
+        _finish(request, RequestStatus.failed, failure: RequestFailure.handler);
+      }
+    } finally {
+      request.timer?.cancel();
+      request.timer = null;
+      _active = null;
+      _quarantined = false;
+      _drain();
+    }
+  }
+
+  void _expire(_Request<T> request) {
+    if (identical(_active, request)) {
+      _quarantined = true;
+      _finish(request, RequestStatus.failed, failure: RequestFailure.deadline);
+      final queued = _queued;
+      _queued = null;
+      if (queued != null) {
+        _finish(queued, RequestStatus.failed,
+            failure: RequestFailure.unavailable);
+      }
+    } else if (identical(_queued, request)) {
+      _queued = null;
+      _finish(request, RequestStatus.failed, failure: RequestFailure.deadline);
+    }
+  }
+
+  void _finish(_Request<T> request, RequestStatus status,
+      {RequestFailure? failure}) {
+    request.valid = false;
+    // For an active superseded run the same timer still bounds raw occupancy.
+    // Every other terminal outcome can release its deadline timer immediately.
+    if (!identical(_active, request) || status != RequestStatus.superseded) {
+      request.timer?.cancel();
+      request.timer = null;
+    }
+    if (!request.done.isCompleted) {
+      request.done.complete(
+          RequestResult(status, requestId: request.id, failure: failure));
     }
   }
 
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
-    if (!_signal.isCompleted) _signal.complete();
+    _hasSettled = false;
+    final queued = _queued;
+    _queued = null;
+    if (queued != null) _finish(queued, RequestStatus.disposed);
+    final active = _active;
+    if (active != null) _finish(active, RequestStatus.disposed);
   }
 }
 
-class _PendingRequest<T> {
-  _PendingRequest(this.value, this.completer);
+class _Request<T> {
+  _Request(this.value, this.id, this.deadline, Duration Function() elapsed) {
+    context = RequestContext(id, () => valid && elapsed() < deadline);
+  }
 
   final T value;
-  final Completer<void> completer;
+  final int id;
+  final Duration deadline;
+  final done = Completer<RequestResult>();
+  late final RequestContext context;
+  bool valid = true;
+  Timer? timer;
+}
+
+extension on Stopwatch {
+  Duration elapsedDuration() => elapsed;
 }

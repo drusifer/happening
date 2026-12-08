@@ -10,6 +10,7 @@ import 'package:happening/core/display/display_id.dart';
 import 'package:happening/core/display/display_info.dart';
 import 'package:happening/core/display/display_service.dart';
 import 'package:happening/core/window/macos_window_service.dart';
+import 'package:happening/core/window/request_result.dart';
 import 'package:happening/core/window/strip_controller.dart';
 import 'package:happening/core/window/strip_state.dart';
 import 'package:mockito/mockito.dart';
@@ -89,6 +90,69 @@ void main() {
   });
 
   group('macOS refresh re-placement', () {
+    test('manual refresh returns a failed reapply even after compensation',
+        () async {
+      probe.displays = [_d(width: 1280, x: 100)];
+      var reapplyResizes = 0;
+      when(mockWM.setSize(any, animate: anyNamed('animate')))
+          .thenAnswer((i) async {
+        final s = i.positionalArguments[0] as Size;
+        log.add('setSize:${s.width}x${s.height}');
+        if (s.width == 1280) {
+          reapplyResizes++;
+          if (reapplyResizes == 1) {
+            throw const RequestSettlementException(
+              RequestResult(RequestStatus.failed,
+                  failure: RequestFailure.deadline),
+            );
+          }
+        }
+      });
+
+      final failed = await controller.refreshPlacement();
+      expect(failed.status, RequestStatus.failed);
+      expect(failed.failure, RequestFailure.deadline);
+      expect(reapplyResizes, 2,
+          reason: 'the existing one-shot recovery still ran');
+      expect((await controller.refreshPlacement()).status,
+          RequestStatus.completed);
+      expect(reapplyResizes, 4,
+          reason: 'retry runs pre-collapse and reassert at the 1280px width');
+    });
+
+    test('all batch joiners retain an earlier error after coalesced success',
+        () async {
+      var reapplyResizes = 0;
+      when(mockWM.setSize(any, animate: anyNamed('animate')))
+          .thenAnswer((i) async {
+        final s = i.positionalArguments[0] as Size;
+        log.add('setSize:${s.width}x${s.height}');
+        reapplyResizes++;
+        if (reapplyResizes == 1) {
+          throw const RequestSettlementException(
+            RequestResult(RequestStatus.failed,
+                failure: RequestFailure.handler),
+          );
+        }
+      });
+      gate = Completer<void>();
+      final first = service.reassertAppBar();
+      await Future<void>.delayed(Duration.zero);
+      final second = service.reassertAppBar();
+      final firstCheck =
+          expectLater(first, throwsA(isA<RequestSettlementException>()));
+      final secondCheck =
+          expectLater(second, throwsA(isA<RequestSettlementException>()));
+      gate!.complete();
+      await Future.wait([firstCheck, secondCheck]);
+      expect(reapplyResizes, 3,
+          reason: 'failed pass, compensation, then coalesced success');
+      gate = null;
+      await service.reassertAppBar();
+      expect(reapplyResizes, 4,
+          reason: 'the next lane resets its failure latch');
+    });
+
     test('re-reads displays, moves, and re-applies the collapsed strip',
         () async {
       probe.displays = [_d(width: 1280, x: 100)]; // no event fires

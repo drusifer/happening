@@ -2,12 +2,176 @@
 // These fixtures come directly from debugPrint('[CalendarAPI] ...') output.
 // Do NOT edit the fixture maps — they represent ground-truth API responses.
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:googleapis/calendar/v3.dart' as gcal;
+import 'package:happening/features/calendar/calendar_controller.dart';
+import 'package:happening/features/calendar/calendar_fetch_budget.dart';
 import 'package:happening/features/calendar/calendar_service.dart';
+import 'package:happening/features/calendar/schedule_snapshot.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+class _TrackingClient extends MockClient {
+  _TrackingClient(super.handler);
+  bool closed = false;
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
+}
 
 void main() {
+  test(
+      'explicit coverage is the exact provider query and preserves translation',
+      () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      return http.Response(
+          jsonEncode(request.url.path.endsWith('/events')
+              ? {
+                  'nextPageToken': 'unread-page',
+                  'items': [
+                    {
+                      'id': 'all-day',
+                      'start': {'date': '2026-12-03'}
+                    },
+                    {
+                      'id': 'timed',
+                      'summary': 'Timed',
+                      'eventType': 'focusTime',
+                      'start': {'dateTime': '2026-12-03T23:00:00-05:00'},
+                      'end': {'dateTime': '2026-12-04T00:00:00-05:00'},
+                    },
+                  ],
+                }
+              : {'summary': 'Calendar name', 'backgroundColor': '#123456'}),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final service = GoogleCalendarService(gcal.CalendarApi(client));
+    final coverage = ScheduleCoverage.forTime(DateTime(2026, 12, 3, 23, 59));
+    final events = await service.fetchEvents('secondary', coverage: coverage);
+    final query = requests.first.queryParameters;
+    expect(DateTime.parse(query['timeMin']!), coverage.start);
+    expect(DateTime.parse(query['timeMax']!), coverage.end);
+    expect(coverage.start, DateTime(2026, 12, 3).toUtc());
+    expect(coverage.end.difference(coverage.start), const Duration(hours: 48));
+    expect(query['singleEvents'], 'true');
+    expect(query['orderBy'], 'startTime');
+    expect(requests.first.queryParametersAll['eventTypes'],
+        ['default', 'focusTime', 'outOfOffice']);
+    // The existing provider does not paginate: requested coverage is not a
+    // completeness guarantee, even when the single returned page is empty.
+    expect(requests, hasLength(2));
+    expect(query.containsKey('pageToken'), isFalse);
+    expect(events, hasLength(1));
+    expect(events.single.calendarId, 'secondary');
+    expect(events.single.calendarName, 'Calendar name');
+    expect(events.single.color, const Color(0xFF123456));
+    expect(events.single.isTask, isTrue);
+    expect(events.single.startTime,
+        DateTime.parse('2026-12-04T04:00:00Z').toLocal());
+  });
+
+  test('fetchEvents excludes all-day outOfOffice events with midnight dateTime',
+      () async {
+    final dayStart = DateTime(2026, 12, 3);
+    final dayEnd = DateTime(2026, 12, 4);
+    final client = MockClient((request) async {
+      return http.Response(
+          jsonEncode(request.url.path.endsWith('/events')
+              ? {
+                  'items': [
+                    {
+                      'id': 'ooo-all-day',
+                      'summary': 'Out of office',
+                      'eventType': 'outOfOffice',
+                      'start': {'dateTime': dayStart.toUtc().toIso8601String()},
+                      'end': {'dateTime': dayEnd.toUtc().toIso8601String()},
+                    },
+                    {
+                      'id': 'default-all-day-datetime',
+                      'summary': 'Company Holiday',
+                      'eventType': 'default',
+                      'start': {'dateTime': dayStart.toUtc().toIso8601String()},
+                      'end': {'dateTime': dayEnd.toUtc().toIso8601String()},
+                    },
+                    {
+                      'id': 'midnight-point-task',
+                      'summary': 'Midnight Task',
+                      'eventType': 'focusTime',
+                      'start': {'dateTime': dayStart.toUtc().toIso8601String()},
+                      'end': {'dateTime': dayStart.toUtc().toIso8601String()},
+                    },
+                    {
+                      'id': 'timed-meeting',
+                      'summary': 'Standup',
+                      'eventType': 'default',
+                      'start': {
+                        'dateTime': DateTime(2026, 12, 3, 10, 0)
+                            .toUtc()
+                            .toIso8601String()
+                      },
+                      'end': {
+                        'dateTime': DateTime(2026, 12, 3, 10, 30)
+                            .toUtc()
+                            .toIso8601String()
+                      },
+                    },
+                  ],
+                }
+              : {'summary': 'Primary'}),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final service = GoogleCalendarService(gcal.CalendarApi(client));
+    final coverage = ScheduleCoverage.forTime(DateTime(2026, 12, 3, 10, 0));
+    final events = await service.fetchEvents('primary', coverage: coverage);
+
+    expect(events.map((e) => e.id).toList(),
+        ['midnight-point-task', 'timed-meeting']);
+  });
+
+  testWidgets(
+      'metadata hang expires the entire raw source without closing OAuth',
+      (tester) async {
+    final metadata = Completer<http.Response>();
+    final client = _TrackingClient((request) async {
+      if (!request.url.path.endsWith('/events')) return metadata.future;
+      return http.Response('{"items":[]}', 200,
+          headers: {'content-type': 'application/json'});
+    });
+    final budget = CalendarFetchBudget();
+    final ctrl = CalendarController(
+        GoogleCalendarService(gcal.CalendarApi(client)),
+        fetchBudget: budget);
+    addTearDown(ctrl.dispose);
+    addTearDown(client.close);
+    final cycle = ctrl.refresh();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 15));
+    await cycle;
+    expect(ctrl.snapshot.sources['primary']!.outcome,
+        CalendarRefreshOutcome.deadline);
+    expect(ctrl.snapshot.hasKnowledge, isFalse);
+    expect(budget.outstanding, 1);
+    expect(client.closed, isFalse);
+    metadata.complete(http.Response('{}', 200,
+        headers: {'content-type': 'application/json'}));
+    await tester.pump();
+    expect(budget.outstanding, 0);
+    expect(ctrl.snapshot.hasKnowledge, isFalse);
+    expect(client.closed, isFalse);
+  });
+
   group('GoogleCalendarService.fromApiEvent — real API fixtures (2026-02-27)',
       () {
     // ── Event 1: Matt Lunch ──────────────────────────────────────────────────

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:happening/core/audio/countdown_audio_service.dart';
 import 'package:happening/core/display/display_info.dart';
@@ -15,12 +16,15 @@ import 'package:happening/core/window/window_service.dart';
 import 'package:happening/features/calendar/calendar_controller.dart';
 import 'package:happening/features/calendar/calendar_event.dart';
 import 'package:happening/features/calendar/calendar_service.dart';
+import 'package:happening/features/calendar/schedule_snapshot.dart';
 import 'package:happening/features/timeline/countdown_display.dart';
 import 'package:happening/features/timeline/hover_detail_overlay.dart';
 import 'package:happening/features/timeline/settings_panel.dart';
 import 'package:happening/features/timeline/timeline_painter.dart';
 import 'package:happening/features/timeline/timeline_strip.dart';
 import 'package:mockito/mockito.dart';
+
+import '../../support/schedule_fixtures.dart';
 
 class _FakeWindowManager extends Mock implements WindowAdapter {
   @override
@@ -50,10 +54,23 @@ class _FakeWindowService extends WindowService {
 
   int expandCalls = 0;
   int collapseCalls = 0;
+  int hideCalls = 0;
+  int showCalls = 0;
+  int reassertCalls = 0;
+  int sendToBackCalls = 0;
+  int restoreToFrontCalls = 0;
+  bool failNextApply = false;
+  final List<String> order = [];
   final List<WindowMode> windowModeCalls = [];
+  Completer<void>? reassertBlock;
 
   @override
   Future<void> applyState(StripState state) async {
+    order.add('apply:${state.name}');
+    if (failNextApply) {
+      failNextApply = false;
+      throw StateError('apply failed');
+    }
     if (state == StripState.expandedShown) {
       expandCalls++;
     } else if (state == StripState.collapsedShown) {
@@ -61,11 +78,21 @@ class _FakeWindowService extends WindowService {
     }
   }
 
-  int reassertCalls = 0;
-  Completer<void>? reassertBlock;
+  @override
+  Future<void> hideStrip() async {
+    order.add('hide');
+    hideCalls++;
+  }
+
+  @override
+  Future<void> showStrip() async {
+    order.add('show');
+    showCalls++;
+  }
 
   @override
   Future<void> reassertAppBar() async {
+    order.add('reassert');
     reassertCalls++;
     await reassertBlock?.future;
   }
@@ -77,6 +104,18 @@ class _FakeWindowService extends WindowService {
 
   @override
   Future<void> focus() async {}
+
+  @override
+  Future<void> sendToBack() async {
+    order.add('sendToBack');
+    sendToBackCalls++;
+  }
+
+  @override
+  Future<void> restoreToFront() async {
+    order.add('restoreToFront');
+    restoreToFrontCalls++;
+  }
 }
 
 class _FakeClock extends ClockService {
@@ -131,7 +170,9 @@ class _FakeCalendarService extends CalendarController {
 
 class _MockService implements CalendarService {
   @override
-  Future<List<CalendarEvent>> fetchEvents(String calendarId) async => [];
+  Future<List<CalendarEvent>> fetchEvents(String calendarId,
+          {ScheduleCoverage? coverage}) async =>
+      [];
   @override
   Future<List<CalendarMeta>> fetchCalendarList() async => [];
   @override
@@ -155,6 +196,14 @@ class _FakeSettingsService extends SettingsService {
 
   @override
   Stream<AppSettings> get settings => const Stream.empty();
+}
+
+/// A strip point [dx] pixels right of the painted now line, whose position
+/// depends on the measured toolbar width.
+Offset _afterNow(WidgetTester tester, double dx) {
+  final paint = tester.widget<CustomPaint>(find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is TimelinePainter));
+  return Offset((paint.painter! as TimelinePainter).nowIndicatorX + dx, 10);
 }
 
 void main() {
@@ -196,7 +245,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: events,
+          snapshot: scheduleFixture(events),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -225,7 +274,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: events,
+          snapshot: scheduleFixture(events),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -241,37 +290,12 @@ void main() {
       expect(display.color, equals(Colors.amber));
     });
 
-    testWidgets('shows refresh and settings icons always (S3-09)',
+    testWidgets('shows refresh, send-to-back and settings icons always (S3-09)',
         (tester) async {
+      final fakeWS = _FakeWindowService();
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
-          clockService: clock,
-          calendarController: fakeController,
-          settingsService: fakeSettings,
-          windowService: _FakeWindowService(),
-          onSignOut: () {},
-        ),
-      ));
-      await tester.pump(Duration.zero);
-
-      expect(find.byIcon(Icons.refresh), findsOneWidget);
-      expect(find.byIcon(Icons.settings), findsOneWidget);
-
-      // Tap refresh via widget finder (coordinates miss due to vertical centering)
-      await tester.tap(find.byIcon(Icons.refresh));
-      await tester.pump();
-      expect(fakeController.fetchCalls, equals(1));
-    });
-
-    testWidgets(
-        'tapping refresh re-places the window once; a double tap does not '
-        'overlap', (tester) async {
-      final fakeWS = _FakeWindowService()..reassertBlock = Completer<void>();
-
-      await tester.pumpWidget(wrap(
-        TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -281,19 +305,20 @@ void main() {
       ));
       await tester.pump(Duration.zero);
 
+      expect(find.byIcon(Icons.refresh), findsOneWidget);
+      expect(find.byIcon(Icons.flip_to_back), findsOneWidget);
+      expect(find.byIcon(Icons.settings), findsOneWidget);
+      expect(find.byTooltip('Calendar details'), findsNothing);
+
+      // Tap refresh via widget finder (coordinates miss due to vertical centering)
       await tester.tap(find.byIcon(Icons.refresh));
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.refresh));
-      await tester.pump();
-
-      expect(fakeWS.reassertCalls, 1);
-      expect(fakeController.fetchCalls, 2, reason: 'calendar still refreshes');
-
-      fakeWS.reassertBlock!.complete();
-      await tester.pump();
+      expect(fakeController.fetchCalls, equals(1));
+      expect(fakeWS.reassertCalls, equals(0));
+      expect(fakeWS.collapseCalls, equals(0));
     });
 
-    testWidgets('refresh resets timeline to a fresh collapsed state',
+    testWidgets('full-strip refresh is calendar-only and keeps hover card open',
         (tester) async {
       final fakeWS = _FakeWindowService();
       final event = CalendarEvent(
@@ -308,7 +333,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: [event],
+          snapshot: scheduleFixture([event]),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -320,16 +345,276 @@ void main() {
 
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
-
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
+
+      final collapsesBefore = fakeWS.collapseCalls;
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pump();
+
+      expect(fakeController.fetchCalls, 1);
+      expect(fakeWS.reassertCalls, 0);
+      expect(fakeWS.collapseCalls, collapsesBefore);
+      expect(find.byType(HoverDetailOverlay), findsOneWidget);
+
+      await gesture.removePointer();
+    });
+
+    testWidgets(
+        'mini-strip refresh is calendar-only via pointer and keyboard even '
+        'when placement pends or fails', (tester) async {
+      final fakeWS = _FakeWindowService();
+      final fakeAudio = _FakeAudioService();
+      final event = CalendarEvent(
+        id: 'e1',
+        title: 'Soon',
+        startTime: now.add(const Duration(seconds: 45)),
+        endTime: now.add(const Duration(minutes: 30)),
+        color: Colors.blue,
+        calendarEventUrl: null,
+        videoCallUrl: null,
+      );
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture([event]),
+          clockService: _CountingClock(now),
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          audioService: fakeAudio,
+          windowService: fakeWS,
+          onSignOut: () {},
+          enableAnimations: false,
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.arrow_left));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+      expect(find.byIcon(Icons.refresh), findsOneWidget);
+      expect(fakeAudio.lastEnabled, isTrue);
+
+      fakeWS.reassertBlock = Completer<void>();
+      fakeWS.failNextApply = true;
 
       await tester.tap(find.byIcon(Icons.refresh));
       await tester.pump();
 
+      expect(fakeController.fetchCalls, 1);
+      expect(fakeWS.showCalls, 0);
+      expect(fakeWS.reassertCalls, 0);
+      expect(fakeAudio.lastEnabled, isTrue);
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(fakeController.fetchCalls, 2);
+      expect(fakeWS.showCalls, 0);
+      expect(fakeWS.reassertCalls, 0);
+      expect(fakeAudio.lastEnabled, isTrue);
+      expect(find.byIcon(Icons.arrow_right), findsOneWidget);
+    });
+
+    testWidgets(
+        'tapping send-to-back re-places the window once before lowering; a '
+        'double tap does not overlap placement', (tester) async {
+      final fakeWS = _FakeWindowService()..reassertBlock = Completer<void>();
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture(const []),
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+
+      expect(fakeWS.reassertCalls, 1);
+      expect(fakeWS.sendToBackCalls, 0,
+          reason: 'lowering waits for re-placement to settle');
+      expect(fakeController.fetchCalls, 0,
+          reason: 'send-to-back never triggers a calendar fetch');
+
+      fakeWS.reassertBlock!.complete();
+      await tester.pump();
+
+      expect(fakeWS.sendToBackCalls, 1);
+      expect(
+        fakeWS.order.indexOf('reassert'),
+        lessThan(fakeWS.order.indexOf('sendToBack')),
+      );
+    });
+
+    testWidgets(
+        'send-to-back resets timeline to a fresh collapsed state before lowering',
+        (tester) async {
+      final fakeWS = _FakeWindowService();
+      final event = CalendarEvent(
+        id: 'e1',
+        title: 'Meeting',
+        startTime: now.add(const Duration(minutes: 30)),
+        endTime: now.add(const Duration(minutes: 60)),
+        color: Colors.blue,
+        calendarEventUrl: null,
+        videoCallUrl: null,
+      );
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture([event]),
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      await gesture.moveTo(_afterNow(tester, 52));
+      await tester.pump(const Duration(seconds: 10));
+
+      expect(find.byType(HoverDetailOverlay), findsOneWidget);
+
+      fakeWS.order.clear();
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+
       expect(find.byType(HoverDetailOverlay), findsNothing);
-      expect(fakeController.fetchCalls, equals(1));
+      expect(fakeController.fetchCalls, equals(0));
+      expect(
+        fakeWS.order,
+        containsAllInOrder(['apply:collapsedShown', 'reassert', 'sendToBack']),
+      );
+
+      await gesture.removePointer();
+    });
+
+    testWidgets(
+        'send-to-back while sent to back restores first then resets placement '
+        'and UX', (tester) async {
+      final fakeWS = _FakeWindowService();
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture(const []),
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+      expect(fakeWS.sendToBackCalls, 1);
+
+      fakeWS.order.clear();
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+
+      expect(fakeWS.restoreToFrontCalls, 1);
+      expect(fakeController.fetchCalls, 0);
+      expect(
+        fakeWS.order,
+        containsAllInOrder(
+            ['restoreToFront', 'apply:collapsedShown', 'reassert']),
+      );
+    });
+
+    testWidgets(
+        'send-to-back 10s auto-restore returns to front without reasserting '
+        'placement', (tester) async {
+      final fakeWS = _FakeWindowService();
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture(const []),
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+      expect(fakeWS.sendToBackCalls, 1);
+      expect(fakeWS.reassertCalls, 1);
+
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+
+      expect(fakeWS.restoreToFrontCalls, 1);
+      expect(fakeWS.reassertCalls, 1);
+    });
+
+    testWidgets(
+        'hover does not expand while sent to back and resumes after restoreToFront',
+        (tester) async {
+      final fakeWS = _FakeWindowService();
+      final event = CalendarEvent(
+        id: 'e1',
+        title: 'Meeting',
+        startTime: now.add(const Duration(minutes: 30)),
+        endTime: now.add(const Duration(minutes: 60)),
+        color: Colors.blue,
+        calendarEventUrl: null,
+        videoCallUrl: null,
+      );
+
+      await tester.pumpWidget(wrap(
+        TimelineStrip(
+          snapshot: scheduleFixture([event]),
+          clockService: clock,
+          calendarController: fakeController,
+          settingsService: fakeSettings,
+          windowService: fakeWS,
+          onSignOut: () {},
+        ),
+      ));
+      await tester.pump(Duration.zero);
+
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+      expect(fakeWS.sendToBackCalls, 1);
+      fakeWS.expandCalls = 0;
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      await gesture.moveTo(_afterNow(tester, 52));
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(fakeWS.expandCalls, 0);
+      expect(find.byType(HoverDetailOverlay), findsNothing);
+
+      // Restore to front via flip_to_back toggle -> hover resumes.
+      await tester.tap(find.byIcon(Icons.flip_to_back));
+      await tester.pump();
+      await gesture.moveTo(_afterNow(tester, 56));
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(fakeWS.expandCalls, greaterThan(0));
+      expect(find.byType(HoverDetailOverlay), findsOneWidget);
 
       await gesture.removePointer();
     });
@@ -349,7 +634,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: [event],
+          snapshot: scheduleFixture([event]),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -363,13 +648,13 @@ void main() {
       await gesture.addPointer(location: Offset.zero);
 
       // 1. Hover
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
 
       // 2. Tap — card stays visible, no collapse
-      await tester.tapAt(const Offset(332, 10));
+      await tester.tapAt(_afterNow(tester, 52));
       await tester.pump();
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -395,7 +680,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: events,
+          snapshot: scheduleFixture(events),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -409,18 +694,18 @@ void main() {
       await gesture.addPointer(location: Offset.zero);
 
       // Hover and jiggle — card appears and stays visible
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
-      await gesture.moveTo(const Offset(337, 10));
+      await gesture.moveTo(_afterNow(tester, 57));
       await tester.pump();
-      await gesture.moveTo(const Offset(334, 10));
+      await gesture.moveTo(_afterNow(tester, 54));
       await tester.pump();
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget,
           reason: 'card visible after hover + jiggle');
 
       // Move to non-event area → card disappears
-      await gesture.moveTo(const Offset(400, 10));
+      await gesture.moveTo(_afterNow(tester, 120));
       await tester.pump(const Duration(seconds: 10));
 
       expect(find.byType(HoverDetailOverlay), findsNothing,
@@ -445,7 +730,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: [event],
+          snapshot: scheduleFixture([event]),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -458,12 +743,12 @@ void main() {
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
 
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 1));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
 
-      await gesture.moveTo(const Offset(400, 10));
+      await gesture.moveTo(_afterNow(tester, 120));
       await tester.pump(const Duration(seconds: 1));
 
       expect(find.byType(HoverDetailOverlay), findsNothing);
@@ -487,7 +772,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: events,
+          snapshot: scheduleFixture(events),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -499,7 +784,7 @@ void main() {
 
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -526,7 +811,7 @@ void main() {
 
       await tester.pumpWidget(
         wrap(TimelineStrip(
-          events: [event],
+          snapshot: scheduleFixture([event]),
           clockService: clock,
           calendarController: fakeController,
           settingsService: settings,
@@ -539,7 +824,7 @@ void main() {
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
 
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -564,7 +849,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: [task],
+          snapshot: scheduleFixture([task]),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -576,7 +861,7 @@ void main() {
 
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 10));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -589,7 +874,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           calendarController: fakeController,
           settingsService: fakeSettings,
@@ -619,7 +904,7 @@ void main() {
 
       await tester.pumpWidget(
         wrap(TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           calendarController: fakeController,
           settingsService: settings,
@@ -649,7 +934,7 @@ void main() {
 
         await tester.pumpWidget(
           wrap(TimelineStrip(
-            events: const [],
+            snapshot: scheduleFixture(const []),
             clockService: clock,
             calendarController: fakeController,
             settingsService: fakeSettings,
@@ -672,7 +957,7 @@ void main() {
         // Re-pump with event
         await tester.pumpWidget(
           wrap(TimelineStrip(
-            events: [event],
+            snapshot: scheduleFixture([event]),
             clockService: clock,
             calendarController: fakeController,
             settingsService: fakeSettings,
@@ -685,7 +970,7 @@ void main() {
         final gesture =
             await tester.createGesture(kind: PointerDeviceKind.mouse);
         await gesture.addPointer(location: Offset.zero);
-        await gesture.moveTo(const Offset(332, 10));
+        await gesture.moveTo(_afterNow(tester, 52));
         await tester.pump(const Duration(seconds: 10));
 
         expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -708,7 +993,7 @@ void main() {
         (tester) async {
       final windowService = _FakeWindowService();
       await tester.pumpWidget(wrap(TimelineStrip(
-        events: const [],
+        snapshot: scheduleFixture(const []),
         clockService: clock,
         calendarController: fakeController,
         settingsService: fakeSettings,
@@ -733,7 +1018,7 @@ void main() {
         videoCallUrl: null,
       );
       await tester.pumpWidget(wrap(TimelineStrip(
-        events: [event],
+        snapshot: scheduleFixture([event]),
         clockService: clock,
         calendarController: fakeController,
         settingsService: fakeSettings,
@@ -745,7 +1030,7 @@ void main() {
 
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
-      await gesture.moveTo(const Offset(332, 10));
+      await gesture.moveTo(_afterNow(tester, 52));
       await tester.pump(const Duration(seconds: 1));
 
       expect(find.byType(HoverDetailOverlay), findsOneWidget);
@@ -759,7 +1044,7 @@ void main() {
         (tester) async {
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -777,7 +1062,7 @@ void main() {
     testWidgets('onSignIn set: quit button remains visible', (tester) async {
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -796,7 +1081,7 @@ void main() {
         (tester) async {
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -815,7 +1100,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -838,7 +1123,7 @@ void main() {
 
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -860,7 +1145,7 @@ void main() {
         (tester) async {
       await tester.pumpWidget(wrap(
         TimelineStrip(
-          events: const [],
+          snapshot: scheduleFixture(const []),
           clockService: clock,
           settingsService: fakeSettings,
           windowService: _FakeWindowService(),
@@ -882,7 +1167,7 @@ void main() {
       final countingClock = _CountingClock(now);
       final windowService = _FakeWindowService();
       TimelineStrip buildTimeline() => TimelineStrip(
-            events: const [],
+            snapshot: scheduleFixture(const []),
             clockService: countingClock,
             calendarController: fakeController,
             settingsService: fakeSettings,
@@ -919,7 +1204,7 @@ void main() {
       );
       final windowService = _FakeWindowService();
       await tester.pumpWidget(wrap(TimelineStrip(
-        events: [activeEvent],
+        snapshot: scheduleFixture([activeEvent]),
         clockService: clock,
         calendarController: fakeController,
         settingsService: fakeSettings,
@@ -947,7 +1232,7 @@ void main() {
     final fakeWS = _FakeWindowService();
 
     await tester.pumpWidget(wrap(TimelineStrip(
-      events: const [],
+      snapshot: scheduleFixture(const []),
       clockService: clock,
       calendarController: fakeController,
       settingsService: fakeSettings,
@@ -981,8 +1266,7 @@ void main() {
     );
 
     await tester.pumpWidget(wrap(TimelineStrip(
-      events: const [],
-      isLoading: true,
+      snapshot: scheduleFixture(const [], pending: true, known: false),
       clockService: clock,
       calendarController: fakeController,
       settingsService: fakeSettings,
@@ -1002,8 +1286,7 @@ void main() {
 
     // Deliver events by rebuilding with isLoading=false
     await tester.pumpWidget(wrap(TimelineStrip(
-      events: [event],
-      isLoading: false,
+      snapshot: scheduleFixture([event]),
       clockService: clock,
       calendarController: fakeController,
       settingsService: fakeSettings,
@@ -1038,8 +1321,7 @@ void main() {
 
     // Start loading with no events.
     await tester.pumpWidget(wrap(TimelineStrip(
-      events: const [],
-      isLoading: true,
+      snapshot: scheduleFixture(const [], pending: true, known: false),
       clockService: clock,
       calendarController: fakeController,
       settingsService: fakeSettings,
@@ -1054,7 +1336,7 @@ void main() {
     // collapsed (no rect matches) → _isHoveringStrip=true but no expand.
     final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.addPointer(location: Offset.zero);
-    await gesture.moveTo(const Offset(332, 10));
+    await gesture.moveTo(_afterNow(tester, 52));
     await tester.pump();
 
     expect(fakeWS.expandCalls, 0,
@@ -1062,8 +1344,7 @@ void main() {
 
     // Events arrive, loading clears.  Cursor is still at (140, 10).
     await tester.pumpWidget(wrap(TimelineStrip(
-      events: [event],
-      isLoading: false,
+      snapshot: scheduleFixture([event]),
       clockService: clock,
       calendarController: fakeController,
       settingsService: fakeSettings,
@@ -1099,7 +1380,7 @@ void main() {
 
     await tester.pumpWidget(wrap(
       TimelineStrip(
-        events: events,
+        snapshot: scheduleFixture(events),
         clockService: clock,
         calendarController: fakeController,
         settingsService: fakeSettings,
@@ -1148,7 +1429,7 @@ void main() {
 
     await tester.pumpWidget(wrap(
       TimelineStrip(
-        events: [meetingA, meetingB],
+        snapshot: scheduleFixture([meetingA, meetingB]),
         clockService: clock,
         calendarController: fakeController,
         settingsService: fakeSettings,
@@ -1165,11 +1446,52 @@ void main() {
         reason:
             'Audio countdown must be enabled for back-to-back meeting B start');
   });
+
+  testWidgets(
+      'unpainted event spanning entire visible window does not open hover overlay on empty strip space',
+      (tester) async {
+    final fakeWS = _FakeWindowService();
+    final allDayOoo = CalendarEvent(
+      id: 'ooo-1',
+      title: 'Out of office',
+      startTime: DateTime(now.year, now.month, now.day),
+      endTime: DateTime(now.year, now.month, now.day + 1),
+      color: Colors.blue,
+      calendarEventUrl: null,
+      videoCallUrl: null,
+    );
+
+    await tester.pumpWidget(wrap(
+      TimelineStrip(
+        snapshot: scheduleFixture([allDayOoo]),
+        clockService: _CountingClock(now),
+        calendarController: fakeController,
+        settingsService: fakeSettings,
+        windowService: fakeWS,
+        onSignOut: () {},
+        enableAnimations: false,
+      ),
+    ));
+    await tester.pump(Duration.zero);
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: Offset.zero);
+    await gesture.moveTo(_afterNow(tester, 52));
+    await tester.pump();
+
+    expect(find.byType(HoverDetailOverlay), findsNothing);
+    expect(fakeWS.expandCalls, 0);
+
+    await gesture.removePointer();
+  });
 }
 
 class _FakeAudioService extends CountdownAudioService {
   // Empty pool: no real AudioPlayers (platform channels) in widget tests.
   _FakeAudioService() : super(playerPool: const []);
+
+  @override
+  Future<void> playStartupSound({bool enabled = true}) async {}
 
   int? lastRemainingSeconds;
   bool? lastEnabled;

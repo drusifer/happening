@@ -29,6 +29,13 @@ class WindowsWindowService extends WindowService {
     required super.displayService,
     bool enableWindowsAppBar = true,
     WindowsAppBar? appBar,
+    super.commandTimeout,
+    super.executionTimeout,
+    super.observationTimeout,
+    super.observationPollInterval,
+    super.elapsed,
+    super.sleep,
+    super.dartFrameCount,
   })  : _enableWindowsAppBar = enableWindowsAppBar,
         _appBar = appBar ?? Win32AppBar(),
         super(
@@ -47,14 +54,16 @@ class WindowsWindowService extends WindowService {
   double toLogicalWidth(double reportedWidth, double dpr) =>
       dpr > 0 ? reportedWidth / dpr : reportedWidth;
 
-  int get _bandWidthPx => (screenWidth * dpr).round();
+  int _bandWidthPxFor(WindowExecutionInputs inputs) =>
+      (inputs.screenWidth * inputs.dpr).round();
 
   // CEIL, not round: the window is sized in logical px and window_manager rounds
   // it to physical independently. If the band rounded DOWN while the window
   // rounded UP (possible at fractional DPI), the window would be 1px taller than
   // its band and Windows would relocate it below its own strut (see L-006).
   // Ceil guarantees band >= window physical height for any rounding.
-  int get _bandHeightPx => (getCollapsedHeight() * dpr).ceil();
+  int _bandHeightPxFor(WindowExecutionInputs inputs) =>
+      (inputs.collapsedHeight * inputs.dpr).ceil();
 
   // ── Overrides ─────────────────────────────────────────────────────────────
 
@@ -67,16 +76,23 @@ class WindowsWindowService extends WindowService {
   // then force a single present so the first frame composites without a
   // mouse-over.
   @override
-  Future<void> afterWindowShown(WindowMode mode) async {
+  Future<void> afterWindowShown(WindowMode mode) =>
+      afterWindowShownWithInputs(captureExecutionInputs());
+
+  @override
+  Future<void> afterWindowShownWithInputs(WindowExecutionInputs inputs) async {
+    if (isDisposed) return;
     _log.fine('afterWindowShown: applyState(collapsedShown); '
         'present deferred to first frame');
-    await applyState(StripState.collapsedShown);
+    await applyStateInLane(StripState.collapsedShown);
+    if (isDisposed) return;
     // initialize() runs BEFORE runApp(), so Flutter has not produced its first
     // frame yet — the log shows the first paint lands ~150ms after this. A
     // present now composites nothing (RedrawWindow cannot conjure a frame that
     // does not exist). Defer it to just after the first frame — the same
     // post-first-frame pattern macOS uses for its Metal layer.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (isDisposed) return;
       unawaited(presentInitialFrame());
     });
   }
@@ -95,18 +111,26 @@ class WindowsWindowService extends WindowService {
   /// (a full-width top strut doesn't shrink the work area horizontally) and
   /// stays the source for multi-monitor X placement.
   @override
-  Future<Offset?> applyReservation(StripState state) async {
+  Future<Offset?> applyReservation(StripState state) =>
+      applyReservationWithInputs(state, captureExecutionInputs());
+
+  @override
+  Future<Offset?> applyReservationWithInputs(
+      StripState state, WindowExecutionInputs inputs) async {
     if (!_enableWindowsAppBar) return null;
-    final double xOffset = activeDisplay?.workAreaOrigin.dx ?? 0;
-    if (state == StripState.hidden || windowMode != WindowMode.reserved) {
+    final double xOffset = inputs.activeDisplay?.workAreaOrigin.dx ?? 0;
+    if (state == StripState.hidden ||
+        inputs.windowMode != WindowMode.reserved) {
       _appBar.dispose();
       _reservedTop = 0;
       return Offset(xOffset, 0);
     }
     if (!_appBar.isRegistered) _appBar.register();
-    final rcTop =
-        _appBar.reserveTopBand(widthPx: _bandWidthPx, heightPx: _bandHeightPx);
-    _reservedTop = rcTop / dpr;
+    final rcTop = _appBar.reserveTopBand(
+      widthPx: _bandWidthPxFor(inputs),
+      heightPx: _bandHeightPxFor(inputs),
+    );
+    _reservedTop = rcTop / inputs.dpr;
     final origin = Offset(xOffset, _reservedTop);
     _log.fine(
         'applyReservation: $state reserved → origin=$origin (rcTop=$rcTop)');
@@ -114,7 +138,17 @@ class WindowsWindowService extends WindowService {
   }
 
   @override
-  Future<void> presentInitialFrame() async {
+  Future<void> presentInitialFrame() => runInLane(presentInitialFrameInLane);
+
+  @protected
+  Future<void> presentInitialFrameInLane() async {
+    if (isDisposed) return;
+    await _presentInitialFrameWithInputs(captureExecutionInputs());
+  }
+
+  Future<void> _presentInitialFrameWithInputs(
+      WindowExecutionInputs inputs) async {
+    if (isDisposed) return;
     // RDW_INVALIDATE alone does NOT make the Flutter (ANGLE/D3D) engine present
     // a frame — only a metrics change does (which is exactly why a mouse-over
     // or manual resize "fixes" the sliver). Force one with a 1px size settle.
@@ -123,41 +157,76 @@ class WindowsWindowService extends WindowService {
     // Windows relocate the AppBar window into the work area (below its own
     // strut) — GEO trace 2026-06-19 19:55 showed +1px stranded it at y=73.
     // Shrinking stays inside the band, so the window keeps its position.
-    final h = getCollapsedHeight();
-    final origin = Offset(activeDisplay?.workAreaOrigin.dx ?? 0, _reservedTop);
+    final h = inputs.collapsedHeight;
+    final origin =
+        Offset(inputs.activeDisplay?.workAreaOrigin.dx ?? 0, _reservedTop);
     _log.fine(
         'presentInitialFrame: 1px shrink-settle ${h - 1}→$h, pin=$origin');
-    await strategy.applySize(Size(screenWidth, h - 1), position: origin);
-    await strategy.applySize(Size(screenWidth, h), position: origin);
+    await strategy.applySize(Size(inputs.screenWidth, h - 1), position: origin);
+    if (isDisposed) return;
+    await strategy.applySize(Size(inputs.screenWidth, h), position: origin);
+    if (isDisposed) return;
     _appBar.presentFrame();
     // Belt-and-suspenders: pin the strip back to the reserved top in case the
     // resize still nudged it.
     await wm.setPosition(origin);
+    if (isDisposed) return;
     await logGeometry('presentInitialFrame:after');
     probeGeometryLater('presentInitialFrame');
   }
 
-  // Show mirrors init (afterWindowShown): reserve→size via applyState, then
-  // present. Needed because a re-registered AppBar window can drift below its
-  // own strut without the metrics-settle in presentInitialFrame.
   @override
-  Future<void> showStrip() async {
-    _log.fine('showStrip: applyState(collapsedShown) + presentInitialFrame');
-    await applyState(StripState.collapsedShown);
-    await presentInitialFrame();
+  Offset expectedOriginFor(
+    StripState state,
+    WindowExecutionInputs inputs,
+    Offset? reservedOrigin,
+  ) {
+    if (reservedOrigin != null) return reservedOrigin;
+    if (!_enableWindowsAppBar) {
+      return inputs.activeDisplay?.workAreaOrigin ?? Offset.zero;
+    }
+    final xOffset = inputs.activeDisplay?.workAreaOrigin.dx ?? 0;
+    if (state == StripState.hidden ||
+        inputs.windowMode != WindowMode.reserved) {
+      return Offset(xOffset, 0);
+    }
+    return Offset(xOffset, _reservedTop);
   }
 
+  // Show mirrors init (afterWindowShown): reserve→size via applyState, then
+  // present in one uninterrupted lane turn. Needed because a re-registered
+  // AppBar window can drift below its own strut without the metrics-settle in
+  // presentInitialFrame.
   @override
-  Future<void> onWindowModeChanged(WindowMode mode) async {
+  Future<void> showStrip() => runInLane(() async {
+        if (isDisposed) return;
+        _log.fine(
+            'showStrip: applyState(collapsedShown) + presentInitialFrame');
+        await applyStateInLane(StripState.collapsedShown, force: true);
+        if (isDisposed) return;
+        await presentInitialFrameInLane();
+      });
+
+  @override
+  Future<void> onWindowModeChanged(WindowMode mode) =>
+      onWindowModeChangedWithInputs(mode, captureExecutionInputs());
+
+  @override
+  Future<void> onWindowModeChangedWithInputs(
+      WindowMode mode, WindowExecutionInputs inputs) async {
+    if (isDisposed) return;
     _log.fine(
         'onWindowModeChanged: mode=$mode registered=${_appBar.isRegistered}');
     if (!_enableWindowsAppBar) return;
     if (mode == WindowMode.reserved) {
       if (!_appBar.isRegistered) {
         _appBar.register();
-        _appBar.reserveTopBand(widthPx: _bandWidthPx, heightPx: _bandHeightPx);
+        _appBar.reserveTopBand(
+          widthPx: _bandWidthPxFor(inputs),
+          heightPx: _bandHeightPxFor(inputs),
+        );
       } else {
-        await reassertAppBar();
+        await reassertInLane();
       }
     } else {
       _appBar.dispose();
@@ -184,10 +253,16 @@ class WindowsWindowService extends WindowService {
   // collapsed height (it would wrongly shrink an expanded card), and a hidden
   // mini pill reserves nothing to strand.
   @override
-  Future<void> afterReapplyState(StripState state) async {
+  Future<void> afterReapplyState(StripState state) =>
+      afterReapplyStateWithInputs(state, captureExecutionInputs());
+
+  @override
+  Future<void> afterReapplyStateWithInputs(
+      StripState state, WindowExecutionInputs inputs) async {
+    if (isDisposed) return;
     if (state == StripState.collapsedShown &&
-        windowMode == WindowMode.reserved) {
-      await presentInitialFrame();
+        inputs.windowMode == WindowMode.reserved) {
+      await _presentInitialFrameWithInputs(inputs);
     }
   }
 
